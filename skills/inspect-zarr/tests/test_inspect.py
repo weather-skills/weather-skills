@@ -31,6 +31,23 @@ def test_human_prints_dims_and_coord_values(tmp_path, inspect_zarr, capsys):
     assert "sample:" in out
 
 
+def test_path_without_flag(tmp_path, inspect_zarr, capsys):
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    run_skill(inspect_zarr, str(src), "--format", "json")
+
+    assert json.loads(capsys.readouterr().out)["dims"]["latitude"] == 3
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_needs_exactly_one_input(tmp_path, inspect_zarr, both):
+    src = str(write_zarr(make_gridded(), tmp_path / "in.zarr"))
+
+    with pytest.raises(SystemExit) as exc:
+        run_skill(inspect_zarr, *(["-i", src, src] if both else []))
+    assert exc.value.code == 2
+
+
 def test_json_format(tmp_path, inspect_zarr, capsys):
     src = write_zarr(make_gridded(), tmp_path / "in.zarr")
 

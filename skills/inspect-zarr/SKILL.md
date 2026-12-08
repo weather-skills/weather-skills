@@ -16,11 +16,11 @@ Prints the structure of a Zarr and a bounded summary of its data; it writes noth
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|json] [--max-values N] [--skip-nan]
+uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py [-i] IN.zarr [--format human|json] [--max-values N] [--skip-nan]
 ```
 
 ### Arguments
-- `--input`, `-i` — any weather-skills Zarr (gridded, forecast, or station).
+- `--input`, `-i` — any weather-skills Zarr (gridded, forecast, or station). The path may also be given without `-i`.
 - `--format` — `human` or `json`. Default: `human`.
 - `--max-values` — values shown per coordinate and per data-variable sample. Default: `24`. Longer coordinates show the first and last values plus the total count. `0` shows every coordinate value; data samples stay capped at 256.
 - `--skip-nan` — sample the first finite values instead of the first cells. Off by default.

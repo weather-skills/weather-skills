@@ -148,7 +148,8 @@ def _data_var(name, da, max_values, skip_nan):
     version=_SKILL_VERSION,
     output=False,
 )
-@weather_skill.argument("-i", "--input", type=Dataset("any"), required=True)
+@weather_skill.argument("-i", "--input", type=Dataset("any"))
+@weather_skill.argument("path", nargs="?", type=Dataset("any"), help="Input Zarr, in place of -i.")
 @weather_skill.argument("--format", choices=["human", "json"], default="human")
 @weather_skill.argument(
     "--max-values",
@@ -162,8 +163,11 @@ def _data_var(name, da, max_values, skip_nan):
     action="store_true",
     help="Sample only finite values (first ones found) instead of the first cells with NaN.",
 )
-def inspect_zarr(ds, format, max_values, skip_nan, **kwargs):
+def inspect_zarr(format, max_values, skip_nan, ds=None, path=None, **kwargs):
     """Print a short summary of a Zarr: dimensions, coordinates, and each variable's units and value range."""
+    if (ds is None) == (path is None):
+        raise UsageError("Give one Zarr: -i IN.zarr or IN.zarr.")
+    ds = path if ds is None else ds
     if max_values < 0:
         raise UsageError(
             "--max-values must be >= 0 (0 prints every coordinate value; data samples stay capped)."
