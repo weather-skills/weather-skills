@@ -382,8 +382,9 @@ def test_convert_default_drops_incomplete_weeks_kept_by_aggregate(tmp_path, aggr
 
 
 def _gefs_like_mixed_step():
-    h3 = np.arange(3, 241, 3)
-    h6 = np.arange(246, 841, 6)
+    # Leads label the start of their cell, as dynamical-fetch writes them.
+    h3 = np.arange(0, 240, 3)
+    h6 = np.arange(240, 840, 6)
     hours = np.concatenate([h3, h6])
     steps = hours.astype("timedelta64[h]").astype("timedelta64[ns]")
     ds = xr.Dataset(
@@ -437,8 +438,12 @@ def test_gefs_unfilled_long_leads_stay_nan(tmp_path, aggregate):
     """Unpublished GEFS leads are NaN; duration-weighted mean must not turn them into 0."""
     ds = _gefs_like_mixed_step()
     ds["precipitation_surface"].attrs.pop("data_interval", None)
+    steps = ds["step"].values
+    ends = np.append(steps[1:], steps[-1] + np.timedelta64(6, "h"))
+    ds["step"].attrs["bounds"] = "step_bounds"
+    ds["step_bounds"] = (("step", "nv"), np.stack([steps, ends], axis=1))
     ds["precipitation_surface"] = ds["precipitation_surface"].where(
-        ds["step"] <= np.timedelta64(21, "D")
+        ds["step"] < np.timedelta64(21, "D")
     )
     src = write_zarr(ds, tmp_path / "gefs_partial.zarr")
     weekly = tmp_path / "gefs_partial_weekly.zarr"
