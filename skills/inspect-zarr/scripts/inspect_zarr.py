@@ -5,7 +5,7 @@
 #   "pandas",
 # ]
 # ///
-"""Print a short summary of a Zarr: dimensions, coordinates, and each variable's units and value range."""
+"""Print a short summary of a Zarr: dimensions, coordinates, and each variable's dims, dtype and units; value statistics on request."""
 
 import json
 import math
@@ -146,7 +146,18 @@ def _preview(vals, n):
     return [*vals[:h], "…", *vals[-t:]], True
 
 
-def _data_var(name, da, max_values, skip_nan):
+def _var_info(name, da):
+    return {
+        "name": name,
+        "dims": list(da.dims),
+        "shape": [int(s) for s in da.shape],
+        "dtype": str(_plain(da).dtype),
+        "units": _units(da),
+        "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
+    }
+
+
+def _var_stats(da, max_values, skip_nan):
     arr = _numpy(da)
     want = max_values
     n = int(arr.size)
@@ -188,12 +199,6 @@ def _data_var(name, da, max_values, skip_nan):
     if truncated:
         sample.append("…")
     return {
-        "name": name,
-        "dims": list(da.dims),
-        "shape": [int(s) for s in da.shape],
-        "dtype": str(arr.dtype),
-        "units": _units(da),
-        "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
         **stats,
         "sample": [_jsonable(v) for v in sample],
         "sample_truncated": truncated,
@@ -232,12 +237,18 @@ def _data_var(name, da, max_values, skip_nan):
     "DIM=START/STOP (both included). Numeric values pick the nearest. Repeatable.",
 )
 @weather_skill.argument(
+    "--stats",
+    action="store_true",
+    help="Print value statistics and samples for every summarized variable. "
+    "They are printed anyway when --var, --isel or --sel is given.",
+)
+@weather_skill.argument(
     "--skip-nan",
     action="store_true",
     help="Sample only finite values (first ones found) instead of the first cells with NaN.",
 )
-def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, **kwargs):
-    """Print a short summary of a Zarr: dimensions, coordinates, and each variable's units and value range."""
+def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwargs):
+    """Print a short summary of a Zarr: dimensions, coordinates, and each variable's dims, dtype and units; value statistics on request."""
     if not 1 <= max_values <= _MAX_VALUES_CAP:
         raise UsageError(f"--max-values must be 1 to {_MAX_VALUES_CAP}.")
     for spec in isel or []:
@@ -273,7 +284,14 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, **kwargs):
                 "truncated": truncated,
             }
         )
-    data_vars = [_data_var(name, ds[name], max_values, skip_nan) for name in shown_names]
+    # Values are read only when the caller narrowed the request or asked for them.
+    with_stats = stats or bool(var or isel or sel)
+    data_vars = []
+    for name in shown_names:
+        info = _var_info(name, ds[name])
+        if with_stats:
+            info.update(_var_stats(ds[name], max_values, skip_nan))
+        data_vars.append(info)
     # Dataset-level attrs, minus the processing history (the provenance skill reads that).
     attrs = {str(k): _clip(v) for k, v in ds.attrs.items() if k != "weather_skills_history"}
 
@@ -301,6 +319,8 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, **kwargs):
         print(f"  {v['name']} ({', '.join(v['dims'])}) {v['dtype']} {shape}{units}")
         for key, val in v["attrs"].items():
             print(f"    {key}: {val}")
+        if "sample" not in v:
+            continue
         if v["n_finite"] is not None:
             mean = f"  mean {_show(v['mean'])}" if v["mean"] is not None else ""
             print(

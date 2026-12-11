@@ -16,7 +16,7 @@ def inspect_zarr():
 def test_human_prints_dims_and_coord_values(tmp_path, inspect_zarr, capsys):
     src = write_zarr(make_gridded(), tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src))
+    run_skill(inspect_zarr, "-i", str(src), "--stats")
 
     out = capsys.readouterr().out
     assert "time: 2" in out
@@ -34,7 +34,7 @@ def test_human_prints_dims_and_coord_values(tmp_path, inspect_zarr, capsys):
 def test_json_format(tmp_path, inspect_zarr, capsys):
     src = write_zarr(make_gridded(), tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--format", "json")
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["dims"]["latitude"] == 3
@@ -97,7 +97,7 @@ def test_nan_counts_and_json_nulls(tmp_path, inspect_zarr, capsys):
     ds["precip"].values[0, 0, 0] = np.nan
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--format", "json")
 
     precip = next(
         v for v in json.loads(capsys.readouterr().out)["data_vars"] if v["name"] == "precip"
@@ -118,7 +118,7 @@ def test_small_sample_keeps_nan_in_place_along_coord(tmp_path, inspect_zarr, cap
     ds["precip"].attrs["units"] = "mm"
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--format", "json")
 
     out = json.loads(capsys.readouterr().out)
     labels = next(c for c in out["coords"] if c["name"] == "admin_1")["values"]
@@ -128,7 +128,7 @@ def test_small_sample_keeps_nan_in_place_along_coord(tmp_path, inspect_zarr, cap
         "kenya-lamu",
     ]
 
-    run_skill(inspect_zarr, "-i", str(src))
+    run_skill(inspect_zarr, "-i", str(src), "--stats")
 
     assert "sample: 12.8, 43.4, nan, 40.1, nan" in capsys.readouterr().out
 
@@ -138,7 +138,7 @@ def test_data_sample_truncates(tmp_path, inspect_zarr, capsys):
         make_gridded(n_time=5, lats=tuple(range(8)), lons=tuple(range(8))), tmp_path / "in.zarr"
     )
 
-    run_skill(inspect_zarr, "-i", str(src), "--max-values", "4")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--max-values", "4")
 
     out = capsys.readouterr().out
     assert "finite 320/320" in out
@@ -161,7 +161,7 @@ def test_max_values_cap_bounds_data_sample(tmp_path, inspect_zarr, capsys):
         tmp_path / "in.zarr",
     )
 
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--max-values", "100")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--format", "json", "--max-values", "100")
 
     precip = next(
         v for v in json.loads(capsys.readouterr().out)["data_vars"] if v["name"] == "precip"
@@ -199,7 +199,7 @@ def test_many_variables_and_long_attrs_are_capped(tmp_path, inspect_zarr, capsys
     ds.attrs["notes"] = "x" * 5000
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src))
+    run_skill(inspect_zarr, "-i", str(src), "--stats")
 
     out = capsys.readouterr().out
     assert out.count("sample:") == 20
@@ -231,7 +231,7 @@ def test_sample_keeps_leading_nan_and_datetime_stats(tmp_path, inspect_zarr, cap
     onset[2, 3] = np.datetime64("2026-03-05")
     ds["onset"] = (("latitude", "longitude"), onset)
     src = write_zarr(ds, tmp_path / "in.zarr")
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--max-values", "4")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--format", "json", "--max-values", "4")
     by_name = {v["name"]: v for v in json.loads(capsys.readouterr().out)["data_vars"]}
     assert by_name["precip"]["sample"] == [None, None, None, None, "…"]
     assert by_name["precip"]["n_nan"] == 8
@@ -244,7 +244,7 @@ def test_all_nan_variable_shows_nan(tmp_path, inspect_zarr, capsys):
     ds = make_gridded(n_time=1, lats=(1.0,), lons=(10.0, 11.0, 12.0), fill=np.nan)
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src))
+    run_skill(inspect_zarr, "-i", str(src), "--stats")
 
     out = capsys.readouterr().out
     assert "finite 0/3" in out
@@ -256,7 +256,7 @@ def test_skip_nan_samples_finite_values(tmp_path, inspect_zarr, capsys):
     ds["precip"].values[:, 0, :] = np.nan  # a clipped grid's empty first rows
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src), "--max-values", "4", "--skip-nan")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--max-values", "4", "--skip-nan")
 
     out = capsys.readouterr().out
     assert "sample: 1, 1, 1, 1, …  (4 of 16 finite cells)" in out
@@ -266,7 +266,7 @@ def test_skip_nan_on_all_nan_variable(tmp_path, inspect_zarr, capsys):
     ds = make_gridded(n_time=1, lats=(1.0,), lons=(10.0, 11.0, 12.0), fill=np.nan)
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src), "--skip-nan")
+    run_skill(inspect_zarr, "-i", str(src), "--stats", "--skip-nan")
 
     assert "sample: (no finite values)" in capsys.readouterr().out
 
@@ -372,3 +372,31 @@ def test_bad_selection_is_refused(tmp_path, inspect_zarr, capsys, args, message)
         run_skill(inspect_zarr, "-i", str(src), *args)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_default_prints_structure_without_values(tmp_path, inspect_zarr, capsys):
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    run_skill(inspect_zarr, "-i", str(src))
+    out = capsys.readouterr().out
+    assert "precip (time, latitude, longitude) float64 2 × 3 × 4 [mm d-1]" in out
+    assert "10, 11, 12, 13" in out
+    assert "finite" not in out and "sample:" not in out
+
+    run_skill(inspect_zarr, "-i", str(src), "--format", "json")
+    precip = json.loads(capsys.readouterr().out)["data_vars"][0]
+    assert precip["dtype"] == "float64"
+    assert "sample" not in precip and "min" not in precip
+
+
+@pytest.mark.parametrize(
+    "args", [["--var", "precip"], ["--isel", "time=0"], ["--sel", "latitude=2"]]
+)
+def test_narrowing_prints_stats(tmp_path, inspect_zarr, capsys, args):
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    run_skill(inspect_zarr, "-i", str(src), *args)
+
+    out = capsys.readouterr().out
+    assert "min 1  max 1  mean 1" in out
+    assert "sample:" in out
