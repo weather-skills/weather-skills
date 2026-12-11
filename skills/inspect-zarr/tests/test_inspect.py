@@ -118,7 +118,7 @@ def test_small_sample_keeps_nan_in_place_along_coord(tmp_path, inspect_zarr, cap
     ds["precip"].attrs["units"] = "mm"
     src = write_zarr(ds, tmp_path / "in.zarr")
 
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--max-values", "0")
+    run_skill(inspect_zarr, "-i", str(src), "--format", "json")
 
     out = json.loads(capsys.readouterr().out)
     labels = next(c for c in out["coords"] if c["name"] == "admin_1")["values"]
@@ -128,7 +128,7 @@ def test_small_sample_keeps_nan_in_place_along_coord(tmp_path, inspect_zarr, cap
         "kenya-lamu",
     ]
 
-    run_skill(inspect_zarr, "-i", str(src), "--max-values", "0")
+    run_skill(inspect_zarr, "-i", str(src))
 
     assert "sample: 12.8, 43.4, nan, 40.1, nan" in capsys.readouterr().out
 
@@ -146,23 +146,66 @@ def test_data_sample_truncates(tmp_path, inspect_zarr, capsys):
     assert "(4 of 320 cells)" in out
 
 
-def test_max_values_zero_still_caps_data_sample(tmp_path, inspect_zarr, capsys):
+@pytest.mark.parametrize("n", ["0", "101"])
+def test_max_values_out_of_range_is_refused(tmp_path, inspect_zarr, n):
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    with pytest.raises(SystemExit) as exc:
+        run_skill(inspect_zarr, "-i", str(src), "--max-values", n)
+    assert exc.value.code == 2
+
+
+def test_max_values_cap_bounds_data_sample(tmp_path, inspect_zarr, capsys):
     src = write_zarr(
         make_gridded(n_time=4, lats=tuple(range(10)), lons=tuple(range(10))),
         tmp_path / "in.zarr",
     )
 
-    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--max-values", "0")
+    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--max-values", "100")
 
     precip = next(
         v for v in json.loads(capsys.readouterr().out)["data_vars"] if v["name"] == "precip"
     )
     assert precip["n"] == 400
-    assert precip["sample_truncated"] is True
-    # "…" plus at most the cap of 256 numeric cells.
-    numeric = [v for v in precip["sample"] if v != "…"]
-    assert len(numeric) == 256
+    assert len(precip["sample"]) == 101
     assert precip["sample"][-1] == "…"
+
+
+def test_var_selects_variables(tmp_path, inspect_zarr, capsys):
+    ds = make_gridded()
+    ds["t2m"] = ds["precip"] + 1
+    src = write_zarr(ds, tmp_path / "in.zarr")
+
+    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--var", "t2m")
+
+    out = json.loads(capsys.readouterr().out)
+    assert [v["name"] for v in out["data_vars"]] == ["t2m"]
+    assert out["omitted_data_vars"] == {"count": 1, "names": ["precip"]}
+
+
+def test_unknown_var_names_the_variables(tmp_path, inspect_zarr, capsys):
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    with pytest.raises(SystemExit) as exc:
+        run_skill(inspect_zarr, "-i", str(src), "--var", "tp")
+    assert exc.value.code == 2
+    assert "precip" in capsys.readouterr().err
+
+
+def test_many_variables_and_long_attrs_are_capped(tmp_path, inspect_zarr, capsys):
+    ds = make_gridded()
+    for i in range(30):
+        ds[f"v{i:02d}"] = ds["precip"]
+    ds.attrs["notes"] = "x" * 5000
+    src = write_zarr(ds, tmp_path / "in.zarr")
+
+    run_skill(inspect_zarr, "-i", str(src))
+
+    out = capsys.readouterr().out
+    assert out.count("sample:") == 20
+    assert "… 11 more, not summarized (pass --var NAME): v19, v20" in out
+    assert "x" * 5000 not in out
+    assert "(5000 chars)" in out
 
 
 def test_timedelta_coords_and_key_attrs_are_readable(tmp_path, inspect_zarr, capsys):

@@ -14,12 +14,13 @@ import numpy as np
 from weather_skills_core import Dataset, UsageError, weather_skill
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.10"
+_SKILL_VERSION = "0.0.11"
 
-# Data arrays can be huge. Stats scan the array but the printed sample never
-# exceeds this many values, even when --max-values is 0 (which still dumps
-# every *coordinate* value).
-_DATA_SAMPLE_CAP = 256
+# Hard output limits, so one call can't flood the caller's context.
+_MAX_VALUES_CAP = 100  # values per coordinate and per data sample
+_MAX_VARS = 20  # data variables summarized without --var
+_MAX_NAMES = 50  # names listed for the data variables left out
+_MAX_ATTR_CHARS = 200  # characters per attribute value
 # Variable attrs worth showing: what the values are and how they were made.
 _KEY_ATTRS = (
     "long_name",
@@ -79,8 +80,13 @@ def _show(v):
     return str(v)
 
 
+def _clip(v):
+    s = str(v)
+    return s if len(s) <= _MAX_ATTR_CHARS else f"{s[:_MAX_ATTR_CHARS]}… ({len(s)} chars)"
+
+
 def _preview(vals, n):
-    if n == 0 or len(vals) <= n:
+    if len(vals) <= n:
         return list(vals), False
     h = max(1, n // 2)
     t = n - h
@@ -91,7 +97,7 @@ def _preview(vals, n):
 
 def _data_var(name, da, max_values, skip_nan):
     arr = _numpy(da)
-    want = _DATA_SAMPLE_CAP if max_values == 0 else min(max_values, _DATA_SAMPLE_CAP)
+    want = max_values
     n = int(arr.size)
     kind = arr.dtype.kind
     stats = {"n": n, "n_finite": None, "n_nan": None, "min": None, "max": None, "mean": None}
@@ -136,7 +142,7 @@ def _data_var(name, da, max_values, skip_nan):
         "shape": [int(s) for s in da.shape],
         "dtype": str(arr.dtype),
         "units": _units(da),
-        "attrs": {k: str(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
+        "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
         **stats,
         "sample": [_jsonable(v) for v in sample],
         "sample_truncated": truncated,
@@ -154,20 +160,35 @@ def _data_var(name, da, max_values, skip_nan):
     "--max-values",
     type=int,
     default=24,
-    help="Max values printed per coordinate and per data-variable sample (default 24). "
-    "0 prints every coordinate value; data samples still cap at 256.",
+    help=f"Values printed per coordinate and per data-variable sample, 1 to {_MAX_VALUES_CAP} (default 24).",
+)
+@weather_skill.argument(
+    "--var",
+    action="append",
+    help="Summarize only this data variable (repeatable). "
+    f"Without it, the first {_MAX_VARS} data variables are summarized.",
 )
 @weather_skill.argument(
     "--skip-nan",
     action="store_true",
     help="Sample only finite values (first ones found) instead of the first cells with NaN.",
 )
-def inspect_zarr(ds, format, max_values, skip_nan, **kwargs):
+def inspect_zarr(ds, format, max_values, skip_nan, var, **kwargs):
     """Print a short summary of a Zarr: dimensions, coordinates, and each variable's units and value range."""
-    if max_values < 0:
-        raise UsageError(
-            "--max-values must be >= 0 (0 prints every coordinate value; data samples stay capped)."
-        )
+    if not 1 <= max_values <= _MAX_VALUES_CAP:
+        raise UsageError(f"--max-values must be 1 to {_MAX_VALUES_CAP}.")
+    names = [str(n) for n in ds.data_vars]
+    if var:
+        unknown = [v for v in var if v not in names]
+        if unknown:
+            raise UsageError(
+                f"--var {', '.join(unknown)} not in the Zarr; its data variables: "
+                f"{', '.join(names[:_MAX_NAMES])}{' …' if len(names) > _MAX_NAMES else ''}"
+            )
+        shown_names = list(dict.fromkeys(var))
+    else:
+        shown_names = names[:_MAX_VARS]
+    omitted = [n for n in names if n not in shown_names]
 
     dims = {str(k): int(v) for k, v in ds.sizes.items()}
     coords = []
@@ -185,17 +206,14 @@ def inspect_zarr(ds, format, max_values, skip_nan, **kwargs):
                 "truncated": truncated,
             }
         )
-    data_vars = [_data_var(name, da, max_values, skip_nan) for name, da in ds.data_vars.items()]
+    data_vars = [_data_var(name, ds[name], max_values, skip_nan) for name in shown_names]
     # Dataset-level attrs, minus the processing history (the provenance skill reads that).
-    attrs = {str(k): str(v) for k, v in ds.attrs.items() if k != "weather_skills_history"}
+    attrs = {str(k): _clip(v) for k, v in ds.attrs.items() if k != "weather_skills_history"}
 
     if format == "json":
-        print(
-            json.dumps(
-                {"dims": dims, "coords": coords, "data_vars": data_vars, "attrs": attrs},
-                indent=2,
-            )
-        )
+        payload = {"dims": dims, "coords": coords, "data_vars": data_vars, "attrs": attrs}
+        payload["omitted_data_vars"] = {"count": len(omitted), "names": omitted[:_MAX_NAMES]}
+        print(json.dumps(payload, indent=2))
         return
 
     print("Dimensions:")
@@ -230,6 +248,9 @@ def inspect_zarr(ds, format, max_values, skip_nan, **kwargs):
         )
         extra = f"  ({len(v['sample']) - 1} of {of})" if v["sample_truncated"] else ""
         print(f"    sample: {shown}{extra}")
+    if omitted:
+        listed = ", ".join(omitted[:_MAX_NAMES]) + (" …" if len(omitted) > _MAX_NAMES else "")
+        print(f"  … {len(omitted)} more, not summarized (pass --var NAME): {listed}")
     if attrs:
         print("\nAttributes:")
         for key, val in attrs.items():
