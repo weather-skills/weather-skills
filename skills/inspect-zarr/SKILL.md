@@ -1,6 +1,6 @@
 ---
 name: inspect-zarr
-description: "Print a short summary of a weather-skills Zarr: dimension sizes, coordinate values, and each data variable's dims, dtype, units and key attributes, without reading the data. On request, min/max/mean with finite and NaN counts (--stats) or the values themselves (--values), for the whole variable or a slice picked by position or coordinate value. Use to see what a Zarr holds, to check value ranges after a fetch or transform, or to read the values of one time step, station, member or short window."
+description: "Print a short summary of a weather-skills Zarr: dimension sizes, coordinate values, and each data variable's dims, dtype, units and key attributes, without reading the data. On request, min/max/mean with finite and NaN counts (--stats) or the values themselves (--values), for the whole variable or a slice picked by position or coordinate value. Use to see what a Zarr holds, to check value ranges after a fetch or transform, or to read the values of one time step, station, member or short window. Run as `inspect_zarr.py -i IN.zarr`."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py *)
