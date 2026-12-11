@@ -240,7 +240,7 @@ def test_full_week_of_halfhourly_converts(tmp_path, aggregate, convert_to_totals
     assert float(result["precip"].values.flat[0]) == pytest.approx(7.0)
 
 
-def test_convert_to_totals_refuses_precip_totals(tmp_path, convert_to_totals):
+def test_convert_to_totals_refuses_precip_totals(tmp_path, convert_to_totals, capsys):
     ds = make_gridded(n_time=1, fill=10.0)
     ds["precip"].attrs.update(
         units="mm",
@@ -254,6 +254,18 @@ def test_convert_to_totals_refuses_precip_totals(tmp_path, convert_to_totals):
     with pytest.raises(SystemExit) as exc:
         run_skill(convert_to_totals, "-i", str(src), "-o", str(out))
     assert exc.value.code == 2
+    assert "skip convert-to-totals" in capsys.readouterr().err
+
+
+def test_convert_to_totals_names_the_fix_for_unaggregated_totals(
+    tmp_path, convert_to_totals, capsys
+):
+    ds = make_gridded(n_time=2, fill=10.0)
+    ds["precip"].attrs.update(units="mm")
+    src = write_zarr(ds, tmp_path / "in.zarr")
+    with pytest.raises(SystemExit):
+        run_skill(convert_to_totals, "-i", str(src), "-o", str(tmp_path / "out.zarr"))
+    assert "skip convert-to-totals" in capsys.readouterr().err
 
 
 def _daily(variables, n_days):

@@ -589,7 +589,8 @@ def verify(
     for name, data, role in ((fc_name, forecast, "forecast"), (obs_name, obs, "obs")):
         if not name or name not in data:
             raise UsageError(
-                f"variable {name!r} missing from --{role}. Available: {list(data.data_vars)}"
+                f"variable {name!r} missing from --{role}. Available: {list(data.data_vars)}; "
+                "name one with -v NAME"
             )
     fc, truth = forecast[fc_name], obs[obs_name]
     members = "number" in fc.dims
