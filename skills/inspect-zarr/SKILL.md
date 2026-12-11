@@ -24,7 +24,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|js
 ```
 
 ### Arguments
-- `--input`, `-i` — any weather-skills Zarr (gridded, forecast, or station).
+- `--input`, `-i` — any Zarr store, a folder or a zipped Zarr (gridded, forecast, or station).
 - `--format` — `human` or `json`. Default: `human`.
 - `--var` — summarize only this data variable; repeat for more. Without it, the first 20 data variables are listed and the rest are named in one line.
 - `--isel` — keep part of one dimension by position: `DIM=N` (one entry; the dimension is dropped and its value shows as a scalar coordinate) or `DIM=START:STOP` (STOP excluded; either end may be empty; negatives count from the end). Repeat for more dimensions. E.g. `--isel time=-1`, `--isel number=0 --isel step=0:4`.
@@ -36,8 +36,8 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|js
 
 ### Output
 - `Dimensions`: each dim and its size, after `--isel` / `--sel`.
-- `Coordinates`: name, dims, dtype, units, and values. Times print as dates; forecast `step` prints as durations (`7 days`, `0 days 03:00:00`).
-- `Data variables`: name, dims, dtype, shape, units; the attrs `long_name`, `standard_name`, `cell_methods`, `aggregation_period`, `data_interval` when set.
+- `Coordinates`: name, dims, dtype, units (the `units` attribute as stored), and values. Times print as dates; forecast `step` prints as durations (`7 days`, `0 days 03:00:00`).
+- `Data variables`: name, dims, dtype, shape, units (as stored); the attrs `long_name`, `standard_name`, `cell_methods`, `aggregation_period`, `data_interval` when set.
   - With `--stats`: `finite N/M  min …  max …  mean …`. Datetime variables get NaT counts and the date range, with no mean.
   - With `--values`: `sample:` the first cells in order, NaN included, so they line up with the coordinate values; with `--skip-nan`, the first finite values. A cut-off sample ends `(K of N cells)` (`(K of N finite cells)` with `--skip-nan`).
 - `Attributes`: every dataset-level attribute (e.g. `climatology_start_time`, `weather_skills_source`) except `weather_skills_history`, which the `provenance` skill reads. Values past 200 characters are cut and end `… (N chars)`. Omitted when there are none.
@@ -46,7 +46,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|js
 - A warning on stderr names each variable too large for `--stats` / `--values`.
 
 ### Notes
-- Only the selected part of each variable is read from the store.
+- The store is opened lazily: a plain call reads only coordinates and metadata, and `--stats` / `--values` read only the Zarr chunks holding the selection.
 - The processing history (`weather_skills_history`) is not printed.
 
 ### Examples

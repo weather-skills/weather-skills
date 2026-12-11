@@ -25,7 +25,7 @@ def test_human_prints_dims_and_coord_values(tmp_path, inspect_zarr, capsys):
     assert "1, 2, 3" in out
     assert "10, 11, 12, 13" in out
     assert "precip" in out
-    assert "mm d-1" in out
+    assert "mm day-1" in out
     assert "finite 24/24" in out
     assert "min 1" in out
     assert "sample:" in out
@@ -395,7 +395,7 @@ def test_default_prints_structure_without_values(tmp_path, inspect_zarr, capsys)
 
     run_skill(inspect_zarr, "-i", str(src))
     out = capsys.readouterr().out
-    assert "precip (time, latitude, longitude) float64 2 × 3 × 4 [mm d-1]" in out
+    assert "precip (time, latitude, longitude) float64 2 × 3 × 4 [mm day-1]" in out
     assert "10, 11, 12, 13" in out
     assert "finite" not in out and "sample:" not in out
 
@@ -446,3 +446,29 @@ def test_too_large_for_values_warns(tmp_path, capsys, monkeypatch):
     captured = capsys.readouterr()
     assert "warning" not in captured.err
     assert "finite 12/12" in captured.out
+
+
+def test_opens_zipped_zarr(tmp_path, inspect_zarr, capsys):
+    import shutil
+
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+    zipped = shutil.make_archive(str(tmp_path / "in"), "zip", tmp_path, "in.zarr")
+
+    run_skill(inspect_zarr, "-i", zipped)
+
+    assert "precip (time, latitude, longitude)" in capsys.readouterr().out
+    assert src.exists()
+
+
+@pytest.mark.parametrize(
+    "name, message", [("missing.zarr", "input not found"), ("x.nc", "not a Zarr store")]
+)
+def test_bad_input_is_refused(tmp_path, inspect_zarr, capsys, name, message):
+    path = tmp_path / name
+    if name.endswith(".nc"):
+        path.write_bytes(b"CDF\x01")
+
+    with pytest.raises(SystemExit) as exc:
+        run_skill(inspect_zarr, "-i", str(path))
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err

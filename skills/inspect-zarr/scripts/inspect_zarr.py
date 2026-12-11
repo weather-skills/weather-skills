@@ -2,7 +2,9 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = [
 #   "weather-skills-core>=0.4.0",
+#   "numpy",
 #   "pandas",
+#   "xarray",
 # ]
 # ///
 """Print a short summary of a Zarr: dimensions, coordinates, and each variable's dims, dtype and units; value statistics on request."""
@@ -10,10 +12,14 @@
 import json
 import math
 import sys
+import zipfile
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from weather_skills_core import Dataset, UsageError, weather_skill
+import xarray as xr
+from weather_skills_core import UsageError, weather_skill
+from weather_skills_core.provenance import zipped_zarr
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
 _SKILL_VERSION = "0.0.11"
@@ -32,17 +38,6 @@ _KEY_ATTRS = (
     "aggregation_period",
     "data_interval",
 )
-
-
-def _values(da):
-    """Plain NumPy values of a DataArray, pint units stripped."""
-    data = da.pint.magnitude if getattr(da.pint, "units", None) else da.values
-    return np.asarray(data.compute() if hasattr(data, "compute") else data)
-
-
-def _units(da):
-    u = getattr(da.pint, "units", None)
-    return f"{u:~cf}" if u is not None else da.attrs.get("units")
 
 
 def _fmt(v):
@@ -80,7 +75,9 @@ def _show(v):
     version=_SKILL_VERSION,
     output=False,
 )
-@weather_skill.argument("-i", "--input", type=Dataset("any"), required=True)
+@weather_skill.argument(
+    "-i", "--input", type=Path, required=True, help="Zarr store: a folder or a zipped Zarr."
+)
 @weather_skill.argument("--format", choices=["human", "json"], default="human")
 @weather_skill.argument(
     "--max-values",
@@ -123,10 +120,20 @@ def _show(v):
     action="store_true",
     help="With --values, print the first finite values instead of the first cells.",
 )
-def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values, **kwargs):
+def inspect_zarr(input, format, max_values, skip_nan, var, isel, sel, stats, values, **kwargs):
     """Print a short summary of a Zarr: dimensions, coordinates, and each variable's dims, dtype and units; value statistics on request."""
     if not 1 <= max_values <= _MAX_VALUES_CAP:
         raise UsageError(f"--max-values must be 1 to {_MAX_VALUES_CAP}.")
+    # Opened lazily and without pint units, so only the values asked for are read.
+    if not input.exists():
+        raise UsageError(f"input not found: {input}")
+    if input.is_file():
+        if not zipfile.is_zipfile(input):
+            raise UsageError(f"{input} is a file, not a Zarr store (a folder or a zipped Zarr)")
+        store, group = zipped_zarr(input)
+        ds = xr.open_zarr(store, group=group, consolidated=False)
+    else:
+        ds = xr.open_zarr(input)
 
     for flag, spec in [("--isel", s) for s in isel or []] + [("--sel", s) for s in sel or []]:
         dim, _, value = spec.partition("=")
@@ -149,7 +156,7 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values
         else:
             if dim not in ds.coords:
                 raise UsageError(f"--sel {spec!r}: {dim} has no coordinate values; use --isel.")
-            labels = _values(ds[dim])
+            labels = ds[dim].values
             where = f"{dim} runs {_show(_fmt(labels[0]))} to {_show(_fmt(labels[-1]))}"
             numeric = labels.dtype.kind in "iuf"
             try:
@@ -183,7 +190,7 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values
 
     coords = []
     for name, da in ds.coords.items():
-        arr = _values(da).reshape(-1)
+        arr = da.values.reshape(-1)
         preview = [_fmt(x) for x in arr[:max_values]]
         if arr.size > max_values:
             # Long coordinates: the first and last values around "…".
@@ -195,7 +202,7 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values
                 "name": name,
                 "dims": list(da.dims),
                 "dtype": str(arr.dtype),
-                "units": _units(da),
+                "units": da.attrs.get("units"),
                 "size": int(arr.size),
                 "values": preview,
                 "truncated": arr.size > max_values,
@@ -210,7 +217,7 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values
             "dims": list(da.dims),
             "shape": [int(s) for s in da.shape],
             "dtype": str(da.dtype),
-            "units": _units(da),
+            "units": da.attrs.get("units"),
             "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
         }
         data_vars.append(v)
@@ -225,7 +232,7 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values
                 file=sys.stderr,
             )
             continue
-        flat = _values(da).reshape(-1)
+        flat = da.values.reshape(-1)
         kind = flat.dtype.kind
         valid = flat
         if kind in "fmM":
