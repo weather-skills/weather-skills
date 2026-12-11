@@ -22,7 +22,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/wind_rose_counts.py -i IN.zarr -o OUT.zarr [-
 ### Arguments
 - `--input`, `-i` — input Zarr, gridded or station, holding a wind speed and the direction it blows from. `wind-speed-direction` makes both from u and v.
 - `--speed` — wind speed variable. Default `wind_speed`.
-- `--direction` — direction the wind blows from, in `degree` clockwise from north. Default `wind_from_direction`.
+- `--direction` — direction the wind blows from, clockwise from north, in `degree` or units that convert to it (`degrees`, `radian`). Default `wind_from_direction`.
 - `--sectors` — number of direction sectors, the first centred on north. Default `16` (22.5° each). Fewer than 4 exits 2.
 - `--speed-edges` — comma-separated lower edges of the speed classes in the speed's units, starting at `0` and increasing; the last class has no upper limit. Default `0,2,4,6,8,10,12` for `m s-1`; other units need this flag.
 - `--calm-speed` — speeds at or below this count as calm. Default `1e-6`, as in `wind-speed-direction`; pass the value given there if it was larger.

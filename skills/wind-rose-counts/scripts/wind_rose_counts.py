@@ -13,7 +13,7 @@ import sys
 import numpy as np
 import xarray as xr
 from weather_skills_core import Dataset, UsageError, weather_skill
-from weather_skills_core.units import dequantify_dataset, units_equal
+from weather_skills_core.units import dequantify_dataset, units_convertible, units_equal, ureg
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
 _SKILL_VERSION = "0.0.1"
@@ -66,10 +66,10 @@ def wind_rose_counts(ds, speed, direction, sectors, speed_edges, calm_speed, kee
     spd, dirn = ds[speed], ds[direction]
     if spd.dims != dirn.dims:
         raise UsageError(f"{speed!r} has dims {spd.dims} but {direction!r} has dims {dirn.dims}")
-    if not units_equal(dirn.attrs.get("units"), "degree"):
-        raise UsageError(
-            f"{direction!r} is in {dirn.attrs.get('units')!r}; directions must be in degree"
-        )
+    dir_units = dirn.attrs.get("units")
+    if not (isinstance(dir_units, str) and units_convertible(dir_units, "degree")):
+        raise UsageError(f"{direction!r} is in {dir_units!r}; directions must be in degree")
+    dirn = dirn.copy(data=ureg.Quantity(dirn.values, dir_units).to("degree").magnitude)
     units = spd.attrs.get("units")
     if not (isinstance(units, str) and units.strip()):
         raise UsageError(f"variable {speed!r} has no units attr")

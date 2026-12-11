@@ -122,3 +122,10 @@ def test_by_must_be_a_label_along_a_pooled_dim(tmp_path, rose, capsys):
     with pytest.raises(SystemExit):
         _run(rose, tmp_path, ds, "--by", "time")
     assert "must be a 1-D label coord" in capsys.readouterr().err
+
+
+def test_direction_in_degrees_plural(tmp_path, rose):
+    ds = _wind([3.0], [90.0])
+    ds["wind_from_direction"].attrs["units"] = "degrees"
+    out = _run(rose, tmp_path, ds, "--sectors", "4")
+    assert out["count"].sel(direction=90.0).sum().item() == 1
