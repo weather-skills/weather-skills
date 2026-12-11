@@ -400,3 +400,18 @@ def test_narrowing_prints_stats(tmp_path, inspect_zarr, capsys, args):
     out = capsys.readouterr().out
     assert "min 1  max 1  mean 1" in out
     assert "sample:" in out
+
+
+def test_stats_skipped_over_cell_limit(tmp_path, capsys, monkeypatch):
+    module = load_skill("inspect-zarr", "inspect_zarr")
+    monkeypatch.setattr(module, "_MAX_STAT_CELLS", 12)
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    run_skill(module.inspect_zarr, "-i", str(src), "--var", "precip")
+    out = capsys.readouterr().out
+    assert "values not read: 24 cells, over the 12 limit for statistics" in out
+    assert "sample:" not in out
+
+    run_skill(module.inspect_zarr, "-i", str(src), "--isel", "time=0", "--format", "json")
+    precip = json.loads(capsys.readouterr().out)["data_vars"][0]
+    assert "stats_skipped" not in precip and precip["n"] == 12

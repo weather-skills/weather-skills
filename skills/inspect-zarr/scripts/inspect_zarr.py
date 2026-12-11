@@ -22,6 +22,7 @@ _MAX_VALUES_CAP = 100  # values per coordinate and per data sample
 _MAX_VARS = 20  # data variables summarized without --var
 _MAX_NAMES = 50  # names listed for the data variables left out
 _MAX_ATTR_CHARS = 200  # characters per attribute value
+_MAX_STAT_CELLS = 10_000_000  # cells per variable read for statistics (about 80 MB)
 # Variable attrs worth showing: what the values are and how they were made.
 _KEY_ATTRS = (
     "long_name",
@@ -207,7 +208,12 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
             "units": _units(da),
             "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
         }
-        if with_stats:
+        if with_stats and da.size > _MAX_STAT_CELLS:
+            v["stats_skipped"] = (
+                f"{da.size} cells, over the {_MAX_STAT_CELLS} limit for statistics; "
+                "narrow with --isel / --sel, or use summarize-dim for large reductions"
+            )
+        elif with_stats:
             flat = _values(da).reshape(-1)
             kind = flat.dtype.kind
             v.update(n=int(flat.size), n_finite=None, n_nan=None, min=None, max=None, mean=None)
@@ -254,6 +260,8 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
         print(f"  {v['name']} ({', '.join(v['dims'])}) {v['dtype']} {shape}{units}")
         for key, val in v["attrs"].items():
             print(f"    {key}: {val}")
+        if "stats_skipped" in v:
+            print(f"    values not read: {v['stats_skipped']}")
         if "sample" not in v:
             continue
         if v["n_finite"] is not None:
