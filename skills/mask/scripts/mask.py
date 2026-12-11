@@ -80,6 +80,12 @@ def mask(ds, valid_in, true_in, variable, **kwargs):
             keep = ok if keep is None else keep & ok
         except ValueError as exc:  # unlabeled dims of different sizes
             raise UsageError(f"{role}: cannot line up with the other references: {exc}") from None
+    if not keep.any():
+        raise DataError(
+            "the references together keep no point of the input: every point is ruled out "
+            "by at least one of them. To keep points where any of several 0/1 masks is 1, "
+            "add the masks and pass the sum as one --true-in"
+        )
 
     for v in [variable] if variable else list(ds.data_vars):
         missing = [d for d in keep.dims if d not in ds[v].dims]

@@ -27,7 +27,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/mask.py -i IN.zarr -o OUT.zarr \
 - `--variable`, `-v` — data variable to mask. Default: every data variable. In a reference holding several variables, the one with this name is read.
 - `--output`, `-o` — output Zarr.
 
-Every `--valid-in` and `--true-in` must hold for a point to be kept.
+Every `--valid-in` and `--true-in` must hold for a point to be kept. To keep points where any of several 0/1 masks is 1, add them into one mask first.
 
 ### Output
 The input with the removed values set to NaN; dims, coords, and attributes unchanged. Integer variables become float. Prints, for each variable, how many values it set to NaN.
@@ -37,7 +37,7 @@ The input with the removed values set to NaN; dims, coords, and attributes uncha
 - Dims match by name, and labels must match exactly. A label the reference lacks counts as invalid, so a reference with fewer dates or stations cuts the output to its own.
 - A reference without some of the input's dims holds along them: a land mask with no `time` applies to every date. A mask with a one-entry `time` applies to that date only; `select` it out first.
 - A reference with dims the input lacks is refused. Relabel a forecast's leads with `step-to-time`, or sample a grid at stations with `point-value`, first.
-- Exits 2 when no reference is given, `--variable` does not exist, a `--true-in` mask holds values other than 0 and 1, a reference has several variables or extra dims, or a variable to mask lacks a reference's dims. Exits 1 when a reference keeps no point of the input.
+- Exits 2 when no reference is given, `--variable` does not exist, a `--true-in` mask holds values other than 0 and 1, a reference has several variables or extra dims, or a variable to mask lacks a reference's dims. Exits 1 when a reference, or all of them together, keep no point of the input.
 
 ### Example
 Keep only the station-days where TAHMO and all four products have rain values, for each product in turn:

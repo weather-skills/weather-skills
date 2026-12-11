@@ -63,7 +63,9 @@ def test_true_in_mask_without_time_applies_to_every_date(tmp_path, mask):
     assert float(ds["precip"].max()) == 7.0
 
 
-@pytest.mark.parametrize("case", ["no_refs", "bad_variable", "extra_dim", "no_overlap", "not_0_1"])
+@pytest.mark.parametrize(
+    "case", ["no_refs", "bad_variable", "extra_dim", "no_overlap", "not_0_1", "disjoint"]
+)
 def test_bad_arguments_are_refused(tmp_path, mask, case):
     ds_in = _stations(5.0)
     refs = {
@@ -72,6 +74,10 @@ def test_bad_arguments_are_refused(tmp_path, mask, case):
         "extra_dim": [("--valid-in", make_gridded())],
         "no_overlap": [("--valid-in", make_point_obs(start="2027-01-01"))],
         "not_0_1": [("--true-in", _stations(0.5))],
+        "disjoint": [
+            ("--true-in", _stations(1.0).where(lambda d: d.time.dt.day <= 2, 0.0)),
+            ("--true-in", _stations(1.0).where(lambda d: d.time.dt.day > 2, 0.0)),
+        ],
     }[case]
     args = ["-v", "nope"] if case == "bad_variable" else []
     src = write_zarr(ds_in, tmp_path / "in.zarr")
@@ -80,4 +86,4 @@ def test_bad_arguments_are_refused(tmp_path, mask, case):
         argv += [flag, str(write_zarr(ref, tmp_path / f"ref{n}.zarr"))]
     with pytest.raises(SystemExit) as exc:
         run_skill(mask, *argv, "-o", str(tmp_path / "out.zarr"))
-    assert exc.value.code == (1 if case == "no_overlap" else 2)
+    assert exc.value.code == (1 if case in ("no_overlap", "disjoint") else 2)
