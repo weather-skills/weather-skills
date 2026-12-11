@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/mask.py *)
 metadata:
-  version: "0.0.1"
+  version: "0.0.2"
   catalog-group: transforms
 ---
 
@@ -23,7 +23,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/mask.py -i IN.zarr -o OUT.zarr \
 ### Arguments
 - `--input`, `-i` — input Zarr.
 - `--valid-in` — repeatable: keep a point only where this Zarr has a value. A value of 0 counts as a value.
-- `--true-in` — repeatable 0/1 mask, such as an `indicator` output: keep a point only where it is 1.
+- `--true-in` — repeatable 0/1 mask, such as an `indicator` output: keep a point only where it is 1. A missing value counts as 0. A mask with other values, such as a land-sea fraction, is refused; make it 0/1 with `indicator` first.
 - `--variable`, `-v` — data variable to mask. Default: every data variable. In a reference holding several variables, the one with this name is read.
 - `--output`, `-o` — output Zarr.
 
@@ -35,9 +35,9 @@ The input with the removed values set to NaN; dims, coords, and attributes uncha
 ### Notes
 - Each reference must hold one data variable, or one named `--variable`; `drop` the others first.
 - Dims match by name, and labels must match exactly. A label the reference lacks counts as invalid, so a reference with fewer dates or stations cuts the output to its own.
-- A reference without some of the input's dims holds along them: a land mask with no `time` applies to every date.
+- A reference without some of the input's dims holds along them: a land mask with no `time` applies to every date. A mask with a one-entry `time` applies to that date only; `select` it out first.
 - A reference with dims the input lacks is refused. Relabel a forecast's leads with `step-to-time`, or sample a grid at stations with `point-value`, first.
-- Exits 2 when no reference is given, `--variable` does not exist, a reference has several variables or extra dims, or a variable to mask lacks a reference's dims. Exits 1 when a reference keeps no point of the input.
+- Exits 2 when no reference is given, `--variable` does not exist, a `--true-in` mask holds values other than 0 and 1, a reference has several variables or extra dims, or a variable to mask lacks a reference's dims. Exits 1 when a reference keeps no point of the input.
 
 ### Example
 Keep only the station-days where TAHMO and all four products have rain values, for each product in turn:

@@ -63,7 +63,7 @@ def test_true_in_mask_without_time_applies_to_every_date(tmp_path, mask):
     assert float(ds["precip"].max()) == 7.0
 
 
-@pytest.mark.parametrize("case", ["no_refs", "bad_variable", "extra_dim", "no_overlap"])
+@pytest.mark.parametrize("case", ["no_refs", "bad_variable", "extra_dim", "no_overlap", "not_0_1"])
 def test_bad_arguments_are_refused(tmp_path, mask, case):
     ds_in = _stations(5.0)
     refs = {
@@ -71,6 +71,7 @@ def test_bad_arguments_are_refused(tmp_path, mask, case):
         "bad_variable": [("--valid-in", _stations(1.0))],
         "extra_dim": [("--valid-in", make_gridded())],
         "no_overlap": [("--valid-in", make_point_obs(start="2027-01-01"))],
+        "not_0_1": [("--true-in", _stations(0.5))],
     }[case]
     args = ["-v", "nope"] if case == "bad_variable" else []
     src = write_zarr(ds_in, tmp_path / "in.zarr")

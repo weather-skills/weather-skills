@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
 # dependencies = [
-#   "weather-skills-core>=0.4.0",
+#   "weather-skills-core>=0.4.2",
 #   "cftime>=1.6",
 # ]
 # ///
@@ -14,7 +14,7 @@ from weather_skills_core.standard_utils import ensure_normalized_longitude
 from weather_skills_core.units import dequantify_dataset
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.1"
+_SKILL_VERSION = "0.0.2"
 
 
 @weather_skill(name="mask", version=_SKILL_VERSION)
@@ -62,7 +62,12 @@ def mask(ds, valid_in, true_in, variable, **kwargs):
                 "relabel a forecast's leads with step-to-time, sample a grid at stations "
                 "with point-value, or select one entry first"
             )
-        ok = r.fillna(0) != 0 if is_mask else r.notnull()
+        if is_mask and (r.notnull() & (r != 0) & (r != 1)).any():
+            raise UsageError(
+                f"{role} holds values other than 0 and 1. Make a 0/1 mask with indicator "
+                "first, e.g. --rule 'land_sea_mask >= 0.5' for a land-sea fraction"
+            )
+        ok = r == 1 if is_mask else r.notnull()
         # A label the reference lacks counts as invalid.
         ok = ok.reindex({d: ds[d] for d in ok.dims if d in ds.coords}, fill_value=False)
         if not ok.any():
