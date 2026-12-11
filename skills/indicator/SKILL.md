@@ -5,13 +5,13 @@ license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/indicator.py *)
 metadata:
-  version: "0.0.12"
+  version: "0.0.13"
   catalog-group: transforms
 ---
 
 # indicator
 
-Writes a 0/1 mask from a `--rule`, evaluated on each date of a series (or once on a static field), then optional reductions. Thresholds are in the data's own units; nothing is converted.
+Writes a 0/1 mask from a `--rule`, evaluated on each date of a series (or once on a static field), then optional reductions. Thresholds are in the data's own units; nothing is converted. To set another dataset's values to NaN where the mask is 0, pass it to `mask --true-in`.
 
 ## Usage
 
@@ -52,7 +52,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/indicator.py -i IN.zarr -o OUT.zarr --rule RU
 - Each variable has `long_name` and `indicator_spec` (parsed rule as JSON); the store has `indicator_rule` and `indicator_expanded`.
 
 ### Notes
-- Values are compared as stored; nothing is converted. A threshold in other units, or a bare number on a variable with units, exits 2. Convert the data first: `unit-convert` for other units of the same quantity (e.g. K to degC), `convert-to-totals` for rates to amounts. Daily rates from a fetcher need `aggregate-temporal --period daily` before `convert-to-totals`.
+- Values are compared as stored; nothing is converted. A threshold in other units, or a bare number on a variable with units, exits 2; for a bare number the message gives the rule with the data's units added. Convert the data first: `unit-convert` for other units of the same quantity (e.g. K to degC), `convert-to-totals` for rates to amounts. Daily rates from a fetcher need `aggregate-temporal --period daily` before `convert-to-totals`.
 - Evaluate on individual members, not an ensemble mean. Windows must be whole steps (`1w`, not `10d`, on weekly data).
 - A variable without the time axis (a static field next to a daily series) takes only plain comparisons; it holds for every date. A rule on static fields alone has no time axis, so `--detect`, `--cumulative` and `--first-within` exit 2.
 - A missing value makes every window that covers it NaN. `--detect first` gives no date when the rule is never true or when a gap comes before the first true day. `--detect any` is NaN when a gap could hide the event. `--probability` is NaN where any member is NaN.
@@ -78,4 +78,4 @@ Writes, for each lead day of the 2026-10-12 forecast over Kenya (daily totals in
 
 `indicator_doy` wraps at 1 January, so a mean across members whose onsets straddle the year end is wrong. `and` / `or` stay decided when one side alone decides them (a false side makes `and` false even if the other is NaN). For calendar onset dates from a forecast, convert `step` to valid `time` first.
 
-Land mask from a static land-sea fraction (e.g. ERA5 `land_sea_mask`, fetched for one day): keep one time with `select --dim time --index 0`, remove that time with `drop --name time`, then `indicator --rule 'land_sea_mask >= 0.5'`. The output has no time axis, so `verify --filter land.zarr` applies it to every date and lead. Put it on the scoring grid first (`coarsen` or `downscale`) if the grids differ.
+Land mask from a static land-sea fraction (e.g. ERA5 `land_sea_mask`, fetched for one day): keep one time with `select --dim time --index 0`, remove that time with `drop --name time`, then `indicator --rule 'land_sea_mask >= 0.5'`. The output has no time axis, so `verify --filter land.zarr` applies it to every date and lead, and `mask --true-in land.zarr` sets the sea to NaN in any dataset. Put it on the scoring grid first (`coarsen` or `downscale`) if the grids differ.
