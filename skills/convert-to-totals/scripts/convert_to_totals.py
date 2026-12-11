@@ -21,6 +21,7 @@ from weather_skills_core.units import (
     coverage_values,
     filter_min_coverage,
     format_cell_methods,
+    looks_like_precip_total,
     looks_like_rate_display_name,
     rate_to_total,
     variable_units,
@@ -102,6 +103,12 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
     }
     if variable is None:
         names = [name for name, kind in kinds.items() if kind == "precip"]
+        totals = [name for name, kind in kinds.items() if kind == "precip_amount"]
+        if not names and totals:
+            raise UsageError(
+                f"{totals} already hold precip totals; skip convert-to-totals and pass them on "
+                "as they are"
+            )
         if not names:
             raise UsageError(f"no precipitation rate variables in dataset (have {list(kinds)})")
     else:
@@ -162,6 +169,11 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
     out = ds.copy(deep=False)
     for name in names:
         da = ds[name]
+        if looks_like_precip_total(da):
+            raise UsageError(
+                f"variable {name!r} is already a precip total ({variable_units(da)}); "
+                "skip convert-to-totals and pass it on as it is"
+            )
         period = da.attrs.get(AGGREGATION_PERIOD_ATTR)
         if not (isinstance(period, str) and period.strip()):
             raise UsageError(

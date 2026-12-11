@@ -308,7 +308,8 @@ def evaluate_spec(
         name = variable_override or clause.variable
         if name not in ds:
             raise UsageError(
-                f"variable {name!r} missing from --input. Available: {list(ds.data_vars)}"
+                f"variable {name!r} missing from --input. Available: {list(ds.data_vars)}; "
+                "name one with -v NAME"
             )
         _check_units(ds[name], clause.units, source=spec.source, clause_text=text.strip())
         dims = ds[name].dims
