@@ -7,6 +7,8 @@
 # ///
 """Print the processing history recorded on a Zarr, figure, GeoJSON or table as a lineage, JSON, or a script that regenerates it."""
 
+import contextlib
+import io
 import json
 import shlex
 from pathlib import Path
@@ -36,6 +38,10 @@ JOIN_FLAGS = {
 POSITIONAL_ARGS = {"resolve-region": "code"}
 OUTPUT_FLAGS = {"resolve-region": "--geojson"}
 _EXIF_USER_COMMENT = 0x9286
+# Above this many characters the human lineage prints as a summary instead.
+SUMMARY_CHARS = 20_000
+SUMMARY_LAST_STEPS = 3
+SUMMARY_ARG_CHARS = 120
 # Other files the skills stamp; core reads them (tables from their sidecar).
 _OTHER_SUFFIXES = (
     ".html",
@@ -51,7 +57,7 @@ _OTHER_SUFFIXES = (
 )
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.12"
+_SKILL_VERSION = "0.1.0"
 
 
 def _parent_histories(step: dict) -> list[tuple[str, list]]:
@@ -168,7 +174,13 @@ def _run_check(path: Path) -> tuple[int, str]:
     return 0, "\n".join(lines)
 
 
-def _print_step(n: int, step: dict, indent: str) -> None:
+def _short(text: str, limit: int | None) -> str:
+    if limit is None or len(text) <= limit:
+        return text
+    return f"{text[:limit]}... ({len(text):,} chars)"
+
+
+def _print_step(n: int, step: dict, indent: str, limit: int | None = None) -> None:
     if not isinstance(step, dict):
         print(f"{indent}{n}. (malformed entry: not an object)")
         return
@@ -197,7 +209,7 @@ def _print_step(n: int, step: dict, indent: str) -> None:
         print(f"{indent}   args: (malformed: not an object)")
         return
     # None means the flag was not passed; leave it out.
-    shown = [f"{k}={v!r}" for k, v in sorted(args.items()) if v is not None]
+    shown = [f"{k}={_short(repr(v), limit)}" for k, v in sorted(args.items()) if v is not None]
     print(f"{indent}   args: " + (", ".join(shown) or "(none)"))
 
 
@@ -234,6 +246,90 @@ def _render_human(data: dict) -> None:
             print(f"branch {label}:")
         indent = "  " if multi else ""
         _print_chain(chain, indent)
+
+
+def _distinct_steps(chains: dict) -> tuple[int, dict]:
+    """``(recorded step count, {key: step})`` over every chain and nested input history.
+
+    A step's key is its JSON without the nested input histories, so a step copied
+    into several branches counts once.
+    """
+    recorded, distinct = 0, {}
+    stack = [step for chain in chains.values() for step in chain]
+    while stack:
+        step = stack.pop()
+        recorded += 1
+        if not isinstance(step, dict):
+            continue
+        for _basename, history in _parent_histories(step):
+            stack.extend(history)
+        value = step.get("input")
+        items = value if isinstance(value, list) else [value] if isinstance(value, dict) else []
+        refs = [
+            {k: v for k, v in i.items() if k != "history"} if isinstance(i, dict) else i
+            for i in items
+        ]
+        bare = {**step, "input": refs if isinstance(value, list) else (refs[0] if refs else value)}
+        distinct.setdefault(json.dumps(bare, sort_keys=True, default=str), step)
+    return recorded, distinct
+
+
+def _render_summary(data: dict) -> None:
+    chains = data["chains"]
+    recorded, distinct = _distinct_steps(chains)
+    steps = [s for s in distinct.values() if isinstance(s, dict)]
+    if data.get("source"):
+        print(f"weather_skills_source: {data['source']}")
+        print()
+    print(
+        f"Summary of {data['name']}: the full lineage is longer than {SUMMARY_CHARS:,} characters "
+        f"({recorded:,} recorded steps, {len(distinct):,} distinct)."
+    )
+    print()
+    sources = [s for s in steps if s.get("input") is None]
+    print(f"Data sources ({len(sources)} distinct fetches):")
+    # One line per fetch skill: an arg every fetch shares prints once; one that
+    # differs prints its count and its lowest and highest value.
+    by_skill = {}
+    for step in sources:
+        args = step.get("args") if isinstance(step.get("args"), dict) else {}
+        by_skill.setdefault(step.get("skill", "?"), []).append(args)
+    for skill, arg_sets in by_skill.items():
+        shown = []
+        for key in sorted({k for args in arg_sets for k in args}):
+            values = sorted({repr(args.get(key)) for args in arg_sets} - {"None"})
+            if len(values) == 1:
+                shown.append(f"{key}={_short(values[0], SUMMARY_ARG_CHARS)}")
+            elif values:
+                low, high = (
+                    _short(values[0], SUMMARY_ARG_CHARS),
+                    _short(values[-1], SUMMARY_ARG_CHARS),
+                )
+                shown.append(f"{key}: {len(values)} values, {low} .. {high}")
+        print(f"  {skill} ({len(arg_sets)}x): " + (", ".join(shown) or "(no args)"))
+    for label, chain in chains.items():
+        last = chain[-SUMMARY_LAST_STEPS:]
+        print()
+        print(
+            f"Last {len(last)} of {len(chain)} steps"
+            + (f" (branch {label}):" if len(chains) > 1 else ":")
+        )
+        for n, step in enumerate(last, start=len(chain) - len(last) + 1):
+            _print_step(n, step, "  ", SUMMARY_ARG_CHARS)
+    dirty = sum(1 for s in steps if s.get("dirty") is True)
+    unpinned = sum(1 for s in steps if not s.get("commit"))
+    if dirty or unpinned:
+        print()
+        print("Warnings:")
+        if dirty:
+            print(f"  {dirty} step(s) ran from a working tree with uncommitted changes.")
+        if unpinned:
+            print(f"  {unpinned} step(s) recorded no commit.")
+    print()
+    print(
+        "Pass --full for the whole lineage, --format json for the raw history, "
+        "or --format script to regenerate the file."
+    )
 
 
 def _command(step: dict, inputs: list, output: str) -> str:
@@ -489,7 +585,12 @@ def _render_script(data: dict) -> None:
     action="store_true",
     help="Validate weather_skills_history schema (exit 0/1/2).",
 )
-def provenance(input, format, check, **kwargs):
+@weather_skill.argument(
+    "--full",
+    action="store_true",
+    help="Print the whole human lineage even when it is long (by default a long lineage prints as a summary).",
+)
+def provenance(input, format, check, full, **kwargs):
     """Print the processing history recorded on a Zarr, figure, GeoJSON or table as a lineage, JSON, or a script that regenerates it."""
     if check:
         code, report = _run_check(Path(input))
@@ -506,7 +607,13 @@ def provenance(input, format, check, **kwargs):
         return
 
     if format == "human":
-        _render_human(data)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _render_human(data)
+        if full or len(buf.getvalue()) <= SUMMARY_CHARS:
+            print(buf.getvalue(), end="")
+        else:
+            _render_summary(data)
     elif format == "json":
         chains = data["chains"]
         payload = next(iter(chains.values())) if len(chains) == 1 else chains

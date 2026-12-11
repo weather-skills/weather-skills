@@ -510,3 +510,70 @@ def test_script_relinks_every_input_named_in_args(tmp_path, provenance, capsys):
     ) in captured
     assert 'drop)" --input step1.zarr --output rep.zarr' in captured
     assert captured.count("--input") == 2
+
+
+def _doubling_history(rounds):
+    """``difference(prev, prev)`` repeated: each round copies the previous history twice."""
+    history = [{**_fetch("dynamical-fetch"), "commit": "111111111111"}]
+    for n in range(rounds):
+        ref = {"basename": f"r{n}.zarr", "hash": f"h{n}", "history": history}
+        history = [
+            {
+                "skill": "difference",
+                "version": "0.0.2",
+                "commit": "222222222222",
+                "args": {"round": n},
+                "input": [ref, ref],
+            }
+        ]
+    return history
+
+
+def test_long_human_lineage_prints_summary(tmp_path, provenance, capsys):
+    out = _stamp_history(tmp_path / "deep.zarr", _doubling_history(10))
+
+    run_skill(provenance, "-i", str(out))
+
+    captured = capsys.readouterr().out
+    assert "Summary of deep.zarr" in captured
+    assert "(2,047 recorded steps, 11 distinct)" in captured
+    assert "Data sources (1 distinct fetches):" in captured
+    assert "  dynamical-fetch (1x):" in captured
+    assert "1. difference (v0.0.2 @222222222222)" in captured
+    assert "args: round=9" in captured
+    assert "input branch" not in captured
+    assert "Warnings" not in captured
+    assert len(captured) < 2_000
+
+
+def test_full_prints_whole_long_lineage(tmp_path, provenance, capsys):
+    out = _stamp_history(tmp_path / "deep.zarr", _doubling_history(10))
+
+    run_skill(provenance, "-i", str(out), "--full")
+
+    captured = capsys.readouterr().out
+    assert "Summary of" not in captured
+    assert captured.count("dynamical-fetch") == 1024
+
+
+def test_summary_shortens_long_args_and_warns(tmp_path, provenance, capsys):
+    history = _doubling_history(10)
+    history.append(
+        {
+            "skill": "plot",
+            "version": "2.0.0",
+            "dirty": True,
+            "commit": "333333333333",
+            "args": {"spec": "x" * 5_000},
+            "input": {"basename": "r10.zarr", "hash": "h"},
+        }
+    )
+    out = _stamp_history(tmp_path / "fig.zarr", history)
+
+    run_skill(provenance, "-i", str(out))
+
+    captured = capsys.readouterr().out
+    assert "Last 2 of 2 steps:" in captured
+    assert "(5,002 chars)" in captured
+    assert "1 step(s) ran from a working tree with uncommitted changes." in captured
+    assert "1 step(s) recorded no commit." not in captured

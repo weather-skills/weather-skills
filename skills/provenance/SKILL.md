@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Python 3.12 and uv. Inspects a zarr directory, a figure, a GeoJSON, or a CSV/Excel table; reads no credentials and writes nothing.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/provenance.py *)
 metadata:
-  version: "0.0.12"
+  version: "0.1.0"
   catalog-group: agent-tooling
 ---
 
@@ -16,17 +16,18 @@ Prints the chain of skill runs that produced a Zarr or figure; it reads only and
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/provenance.py -i ARTIFACT [--format human|json|script] [--check]
+uv run ${CLAUDE_SKILL_DIR}/scripts/provenance.py -i ARTIFACT [--format human|json|script] [--full] [--check]
 ```
 
 ### Arguments
 - `--input`, `-i` — a Zarr directory; a `.png`, `.jpg`/`.jpeg`, `.gif`, `.html`/`.htm`, `.pdf` or `.svg` figure; a `.geojson`/`.json` file; or a `.csv`/`.xlsx` table (its history is in `<name>.history.json` beside it). Required.
 - `--format` — `human` (readable lineage), `json` (raw history), or `script` (bash reproduction). Default: `human`.
+- `--full` — with `human`, print the whole lineage even when it is longer than 20,000 characters.
 - `--check` — validate the history's schema instead of printing it; overrides `--format`.
 
 ### Output
 Everything goes to stdout; redirect to keep a file.
-- `human`: steps oldest first, each with skill, version, commit (when recorded, plus `dirty` if the working tree had changes), input file name, and the args that were set. Steps that combine several inputs (`concat`, `difference`, `verify`, …) list each input's own history under a label `a`, `b`, …. A Zarr's `weather_skills_source` attr prints first.
+- `human`: steps oldest first, each with skill, version, commit (when recorded, plus `dirty` if the working tree had changes), input file name, and the args that were set. Steps that combine several inputs (`concat`, `difference`, `verify`, …) list each input's own history under a label `a`, `b`, …. A Zarr's `weather_skills_source` attr prints first. A lineage longer than 20,000 characters prints as a summary instead: recorded and distinct step counts, the data sources (one line per fetch skill, an arg that differs between fetches shown as its count and range), the last 3 steps, and warnings for steps with uncommitted changes or no commit. Long arg values are cut and show their length. Pass `--full` for the whole lineage.
 - `json`: the history array; a PNG with several labelled history keys prints a `{label: history}` object.
 - `script`: a bash script, run from an empty directory, that reruns each step at its recorded commit and writes intermediates as `stepN.zarr` (one file per input branch as `a.zarr`, `b.zarr`, …) and the final step under the artifact's own name.
 - `--check`: `valid …` and exit 0; no history exits 1; invalid history lists each violation with its location and exits 2.
