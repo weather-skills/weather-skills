@@ -125,12 +125,13 @@ def _parse_timezone(name):
         ) from None
 
 
-def _export(ds, output, max_rows, decimals=None, columns=None):
+def _export(ds, output, max_rows, decimals=None, columns=None, headers=None):
     """Write ``ds`` as one tidy CSV or Excel row per coordinate combination.
 
     The table is a fixed mapping of the Zarr: every variable, ISO dates in UTC, empty
     cells for missing values. ``decimals`` holds ``--decimals`` items: ``N`` rounds every
-    float data variable, ``NAME=N`` one variable or coordinate.
+    float data variable, ``NAME=N`` one variable or coordinate. ``headers`` holds
+    ``--header NAME=TEXT`` items, each replacing one column's default header.
     """
     excel = output.suffix.lower() in EXCEL_SUFFIXES
     if output.suffix.lower() == ".xlsm":
@@ -309,6 +310,19 @@ def _export(ds, output, max_rows, decimals=None, columns=None):
             # units hold brackets a header cannot carry.
             if not re.search(r"[\[\]()]", ds[name].attrs["units"]):
                 renames[name] = f"{name} [{ds[name].attrs['units']}]"
+    for item in headers or []:
+        name, _, text = item.partition("=")
+        if not name or not text.strip():
+            raise UsageError(f"--header takes NAME=TEXT (got {item!r})")
+        if name not in df.columns:
+            raise UsageError(
+                f"--header {item}: no column {name!r} (have {', '.join(map(str, df.columns))})"
+            )
+        renames[name] = text.strip()
+    # A reader refuses repeated headers, including ones differing only in case.
+    written = [renames.get(c, c).lower() for c in df.columns]
+    if len(set(written)) < len(written):
+        raise UsageError(f"--header gives two columns the same header (got {headers})")
     df = df.rename(columns=renames)
     # --columns puts the listed columns first, in that order; the rest keep theirs.
     # A name is its Zarr name (precip) or its header (precip [mm d-1]).
@@ -1109,6 +1123,11 @@ def _read(
     help="Export: comma-separated columns to put first, in this order, e.g. time,station_id.",
 )
 @weather_skill.argument(
+    "--header",
+    action="append",
+    help="Export: NAME=TEXT writes column NAME under the header TEXT (repeatable).",
+)
+@weather_skill.argument(
     "--units", action="append", help="Read: COLUMN=UNITS for a column without '[units]'."
 )
 @weather_skill.argument(
@@ -1158,6 +1177,7 @@ def csv_io(
     max_rows,
     decimals,
     columns,
+    header,
     units,
     na_value,
     date_format,
@@ -1200,17 +1220,19 @@ def csv_io(
         if any(read_only):
             raise UsageError(
                 "export writes the whole Zarr as it is and takes no options but --max-rows, "
-                "--decimals and --columns; "
+                "--decimals, --columns and --header; "
                 "--variable, --date-format, --units, ... are for --csv. Shape the data with "
                 "other skills first (drop, select, edit-coords)"
             )
-        _export(ds, output, max_rows, decimals, columns)
+        _export(ds, output, max_rows, decimals, columns, header)
         # Returned so the decorator writes the history to <output>.history.json.
         return output
     if output.suffix.lower() in (".csv", *EXCEL_SUFFIXES):
         raise UsageError("reading a CSV writes a Zarr; -o should not end in .csv or .xlsx")
     if columns:
         raise UsageError("--columns is for export (-i)")
+    if header:
+        raise UsageError("--header is for export (-i)")
     if decimals:
         raise UsageError("--decimals is for export (-i); round after reading with other skills")
     out = _read(

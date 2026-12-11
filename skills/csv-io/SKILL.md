@@ -11,12 +11,12 @@ metadata:
 
 # csv-io
 
-Moves data between a weather-skills Zarr and a tidy CSV or Excel table: pass exactly one of `-i` (export) or `--csv` (read). Export is a fixed mapping of the Zarr with no options but `--max-rows`, `--decimals` and `--columns`; shape the data with other skills before exporting. Reading is for tables from outside weather-skills, such as station records: a table a skill exported, edited or not, is refused.
+Moves data between a weather-skills Zarr and a tidy CSV or Excel table: pass exactly one of `-i` (export) or `--csv` (read). Export is a fixed mapping of the Zarr with no options but `--max-rows`, `--decimals`, `--columns` and `--header`; shape the data with other skills before exporting. Reading is for tables from outside weather-skills, such as station records: a table a skill exported, edited or not, is refused.
 
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py -i IN.zarr -o OUT.csv|OUT.xlsx [--max-rows N] [--decimals N|NAME=N ...] [--columns A,B,...]
+uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py -i IN.zarr -o OUT.csv|OUT.xlsx [--max-rows N] [--decimals N|NAME=N ...] [--columns A,B,...] [--header NAME=TEXT ...]
 uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv IN.csv -o OUT.zarr [--date-format FMT] [--na-value CODE ...] [--units COLUMN=UNITS ...] [--point LAT,LON[,ID]] [--index COLUMN ...] [--sheet NAME] [--skip-rows N] [--names A,B,...] [--drop-column COLUMN ...] [--replace TEXT=NUMBER ...] [--unpivot NAME=VALUE] [--timezone ZONE] [--drop-incomplete] [-v VAR ...]
 ```
 
@@ -28,6 +28,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv IN.csv -o OUT.zarr [--date-fo
 - `--max-rows` — export: refuse to write more rows. Default: 2000000.
 - `--decimals` — export: `N` rounds every decimal data variable to N places (`--decimals 3` writes `1.235`); `NAME=N` rounds one variable or coordinate by its Zarr name (`--decimals precip=1 --decimals latitude=2`) and overrides `N` for it; repeatable. Rounding that gives two grid cells, times or other dim labels the same value, or two stations the same latitude/longitude, exits 2. Default: values as stored.
 - `--columns` — export: comma-separated columns to put first, in that order, by Zarr name (`precip`) or header (`precip [mm]`); the others follow in the default order. An unknown or repeated name exits 2.
+- `--header` — export: `NAME=TEXT` writes the column with Zarr name `NAME` under the header `TEXT` in place of its default (`--header precip=rainfall` writes `rainfall`, not `precip [mm d-1]`); repeatable. `--columns` takes the Zarr name or the new header. A header given this way carries no units unless `TEXT` holds them. An unknown column, or two columns given one header (case aside), exits 2. Default: the headers above.
 - `--date-format` — read: strftime format of the `time` column (other dates are read as ISO). Default: `YYYY-MM-DD`, with or without ` HH:MM:SS`; day-first dates need `--date-format %d/%m/%Y`. Times with an offset (`Z`, `+03:00`) are read as UTC. Non-standard calendars always use the default.
 - `--timezone` — read: zone of times of day without an offset: `Africa/Nairobi`, `UTC`, `+03:00` or `UTC+3` (abbreviations such as `EAT` exit 2). They are converted to UTC; a zone in the header (`time [Africa/Nairobi]`) does the same. Dates alone are never moved. Default: UTC, with a note when times of day carry no zone.
 - `--na-value` — read: an extra missing-value code (`-99`, `T`), repeatable, matching the number however written (`-99`, `-99.0`); empty cells are always missing, and so are `NA`, `NaN`, `NULL`, `-` in a column of numbers. Codes never touch station ids, times, lat/lon, levels or members (`NA` stays Namibia), and a text code (`M`) only applies in a column of numbers, under units, or headed by a date.
