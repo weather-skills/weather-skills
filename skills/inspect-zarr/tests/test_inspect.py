@@ -286,3 +286,89 @@ def test_dataset_attrs_shown_without_history(tmp_path, inspect_zarr, capsys):
     attrs = json.loads(capsys.readouterr().out)["attrs"]
     assert attrs["climatology_start_time"] == "1998-01-01"
     assert "weather_skills_history" not in attrs
+
+
+def _station_series():
+    times = np.arange(np.datetime64("2026-01-01"), np.datetime64("2026-01-11"))
+    data = np.arange(30, dtype="float64").reshape(3, 10)
+    return xr.Dataset(
+        {"precip": (("station_id", "time"), data, {"units": "mm d-1"})},
+        coords={"station_id": ["TA00001", "TA00073", "TA00099"], "time": times},
+    )
+
+
+def test_isel_position_and_range(tmp_path, inspect_zarr, capsys):
+    ds = make_gridded(n_time=5)
+    ds["precip"][:] = np.arange(ds["precip"].size).reshape(ds["precip"].shape)
+    src = write_zarr(ds, tmp_path / "in.zarr")
+
+    run_skill(
+        inspect_zarr,
+        "-i",
+        str(src),
+        "--format",
+        "json",
+        "--isel",
+        "time=-1",
+        "--isel",
+        "longitude=1:3",
+    )
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["dims"] == {"latitude": 3, "longitude": 2}
+    time = next(c for c in out["coords"] if c["name"] == "time")
+    assert time["dims"] == [] and time["values"] == ["2026-01-05"]
+    precip = out["data_vars"][0]
+    assert precip["sample"] == [49.0, 50.0, 53.0, 54.0, 57.0, 58.0]
+
+
+def test_sel_label_and_inclusive_date_range(tmp_path, inspect_zarr, capsys):
+    src = write_zarr(_station_series(), tmp_path / "in.zarr")
+
+    run_skill(
+        inspect_zarr,
+        "-i",
+        str(src),
+        "--format",
+        "json",
+        "--sel",
+        "station_id=TA00073",
+        "--sel",
+        "time=2026-01-03/2026-01-05",
+    )
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["dims"] == {"time": 3}
+    assert out["data_vars"][0]["sample"] == [12.0, 13.0, 14.0]
+
+
+def test_sel_numeric_picks_nearest(tmp_path, inspect_zarr, capsys):
+    src = write_zarr(make_gridded(), tmp_path / "in.zarr")
+
+    run_skill(inspect_zarr, "-i", str(src), "--format", "json", "--sel", "latitude=2.2")
+
+    out = json.loads(capsys.readouterr().out)
+    lat = next(c for c in out["coords"] if c["name"] == "latitude")
+    assert lat["values"] == [2.0]
+    assert "latitude" not in out["dims"]
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--isel", "member=0"], "no dimension 'member'"),
+        (["--isel", "time"], "expected DIM=VALUE"),
+        (["--isel", "time=10"], "time has 10 entries"),
+        (["--isel", "time=x"], "positions must be integers"),
+        (["--isel", "time=5:5"], "selects nothing"),
+        (["--sel", "station_id=TA99999"], "station_id runs TA00001 to TA00099"),
+        (["--sel", "time=2027-01-01/2027-02-01"], "selects nothing"),
+    ],
+)
+def test_bad_selection_is_refused(tmp_path, inspect_zarr, capsys, args, message):
+    src = write_zarr(_station_series(), tmp_path / "in.zarr")
+
+    with pytest.raises(SystemExit) as exc:
+        run_skill(inspect_zarr, "-i", str(src), *args)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err

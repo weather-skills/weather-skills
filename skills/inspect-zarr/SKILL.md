@@ -1,6 +1,6 @@
 ---
 name: inspect-zarr
-description: "Print a short summary of a weather-skills Zarr: dimension sizes, coordinate values, and for each data variable its dims, dtype, units, key attributes, min/max/mean, finite and NaN counts, and a small sample of values. Use to see what a Zarr holds, or to check values and units after a fetch or transform."
+description: "Print a short summary of a weather-skills Zarr, or of a slice of it picked by position or coordinate value: dimension sizes, coordinate values, and for each data variable its dims, dtype, units, key attributes, min/max/mean, finite and NaN counts, and a small sample of values. Use to see what a Zarr holds, to check values and units after a fetch or transform, or to read the values of one time step, station, member or short window."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py *)
@@ -11,21 +11,23 @@ metadata:
 
 # inspect-zarr
 
-Prints the structure of a Zarr and a bounded summary of its data; it writes nothing. Output has hard limits, so ask for what you need with `--var` instead of a bigger dump.
+Prints the structure of a Zarr and a bounded summary of its data; it writes nothing. Output has hard limits, so ask for what you need with `--var`, `--isel` and `--sel` instead of a bigger dump.
 
 Every skill that writes a Zarr already prints `Wrote: PATH (VAR UNITS, …)`, so there's no need to inspect an output just to confirm it was written or to read its variable names and units. Inspect once when you need dims, coordinate values, or value ranges, not after every step.
 
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|json] [--var NAME ...] [--max-values N] [--skip-nan]
+uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|json] [--var NAME ...] [--isel DIM=N|DIM=START:STOP ...] [--sel DIM=VALUE|DIM=START/STOP ...] [--max-values N] [--skip-nan]
 ```
 
 ### Arguments
 - `--input`, `-i` — any weather-skills Zarr (gridded, forecast, or station).
 - `--format` — `human` or `json`. Default: `human`.
 - `--var` — summarize only this data variable; repeat for more. Without it, the first 20 data variables are summarized and the rest are listed by name.
-- `--max-values` — values shown per coordinate and per data-variable sample, 1 to 100. Default: `24`. Longer coordinates show the first and last values plus the total count. To read particular values, `select` or `clip-region` the Zarr first and inspect the subset.
+- `--isel` — keep part of one dimension by position before summarizing: `DIM=N` (one entry; the dimension is dropped and its value shows as a scalar coordinate) or `DIM=START:STOP` (STOP excluded; either end may be empty; negatives count from the end). Repeat for more dimensions. E.g. `--isel time=-1`, `--isel number=0 --isel step=0:4`.
+- `--sel` — the same by coordinate value: `DIM=VALUE` or `DIM=START/STOP` (both ends included; either may be empty). Numeric coordinates pick the nearest value for a single `VALUE`; dates, durations and strings must match. On a coordinate that runs downward (e.g. latitude north to south), give `START/STOP` in that same order. E.g. `--sel station_id=TA00073 --sel time=2026-03-01/2026-03-31`, `--sel latitude=-1.3 --sel longitude=36.8`.
+- `--max-values` — values shown per coordinate and per data-variable sample, 1 to 100. Default: `24`. Longer coordinates show the first and last values plus the total count. To read particular values, narrow the Zarr with `--isel` / `--sel` until the slice fits, e.g. one station's series or one map row.
 - `--skip-nan` — sample the first finite values instead of the first cells. Off by default.
 
 ### Output
@@ -37,7 +39,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|js
 - `json`: the same as `{"dims", "coords", "data_vars", "attrs"}`. Coord entries have `values`, `truncated`, `size`; variable entries have `attrs`, `n`, `n_finite`, `n_nan`, `min`, `max`, `mean`, `sample`, `sample_truncated`. `omitted_data_vars` is `{"count", "names"}`. NaN statistics are `null`.
 
 ### Notes
-- The whole input is read into memory for the statistics, so a large store is slow; output stays small. Subset a large store first if you only need part of it.
+- Statistics and the sample cover the selection only. Only the selected part is read, so `--isel` / `--sel` also make a large store fast to inspect.
 - The processing history (`weather_skills_history`) is not printed.
 
 ### Example
@@ -45,3 +47,8 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i IN.zarr [--format human|js
 uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i chirps_kenya.zarr
 ```
 Prints the time, latitude and longitude axes of the Kenya CHIRPS grid and the range, NaN count, and a sample of `precip`.
+
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/inspect_zarr.py -i tahmo_daily.zarr --sel station_id=TA00073 --sel time=2026-03-01/2026-03-31 --max-values 31
+```
+Prints the 31 March daily values at station TA00073, in date order, with their range and mean.

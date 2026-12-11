@@ -85,6 +85,57 @@ def _clip(v):
     return s if len(s) <= _MAX_ATTR_CHARS else f"{s[:_MAX_ATTR_CHARS]}… ({len(s)} chars)"
 
 
+def _split_spec(ds, flag, spec):
+    dim, sep, value = spec.partition("=")
+    if not sep or not value:
+        raise UsageError(f"{flag} {spec!r}: expected DIM=VALUE.")
+    if dim not in ds.dims:
+        raise UsageError(
+            f"{flag} {spec!r}: no dimension {dim!r}; dimensions: {', '.join(map(str, ds.dims))}."
+        )
+    return dim, value
+
+
+def _apply_isel(ds, spec):
+    dim, value = _split_spec(ds, "--isel", spec)
+    try:
+        if ":" in value:
+            start, stop = (int(x) if x else None for x in value.split(":", 1))
+            out = ds.isel({dim: slice(start, stop)})
+        else:
+            out = ds.isel({dim: int(value)})
+    except ValueError:
+        raise UsageError(f"--isel {spec!r}: positions must be integers.") from None
+    except IndexError:
+        raise UsageError(f"--isel {spec!r}: {dim} has {ds.sizes[dim]} entries.") from None
+    if dim in out.dims and not out.sizes[dim]:
+        raise UsageError(f"--isel {spec!r}: selects nothing; {dim} has {ds.sizes[dim]} entries.")
+    return out
+
+
+def _apply_sel(ds, spec):
+    dim, value = _split_spec(ds, "--sel", spec)
+    if dim not in ds.coords:
+        raise UsageError(f"--sel {spec!r}: {dim} has no coordinate values; use --isel.")
+    numeric = ds[dim].dtype.kind in "iuf"
+    span = f"{_show(_fmt(ds[dim].values[0]))} to {_show(_fmt(ds[dim].values[-1]))}"
+    try:
+        if "/" in value:
+            start, stop = (x or None for x in value.split("/", 1))
+            if numeric:
+                start, stop = (None if x is None else float(x) for x in (start, stop))
+            out = ds.sel({dim: slice(start, stop)})
+        elif numeric:
+            out = ds.sel({dim: float(value)}, method="nearest")
+        else:
+            out = ds.sel({dim: value})
+    except (KeyError, ValueError, TypeError):
+        raise UsageError(f"--sel {spec!r}: no match; {dim} runs {span}.") from None
+    if dim in out.dims and not out.sizes[dim]:
+        raise UsageError(f"--sel {spec!r}: selects nothing; {dim} runs {span}.")
+    return out
+
+
 def _preview(vals, n):
     if len(vals) <= n:
         return list(vals), False
@@ -169,14 +220,30 @@ def _data_var(name, da, max_values, skip_nan):
     f"Without it, the first {_MAX_VARS} data variables are summarized.",
 )
 @weather_skill.argument(
+    "--isel",
+    action="append",
+    help="Keep part of a dimension by position before summarizing: DIM=N or DIM=START:STOP "
+    "(STOP excluded, negatives count from the end). Repeatable.",
+)
+@weather_skill.argument(
+    "--sel",
+    action="append",
+    help="Keep part of a dimension by coordinate value before summarizing: DIM=VALUE or "
+    "DIM=START/STOP (both included). Numeric values pick the nearest. Repeatable.",
+)
+@weather_skill.argument(
     "--skip-nan",
     action="store_true",
     help="Sample only finite values (first ones found) instead of the first cells with NaN.",
 )
-def inspect_zarr(ds, format, max_values, skip_nan, var, **kwargs):
+def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, **kwargs):
     """Print a short summary of a Zarr: dimensions, coordinates, and each variable's units and value range."""
     if not 1 <= max_values <= _MAX_VALUES_CAP:
         raise UsageError(f"--max-values must be 1 to {_MAX_VALUES_CAP}.")
+    for spec in isel or []:
+        ds = _apply_isel(ds, spec)
+    for spec in sel or []:
+        ds = _apply_sel(ds, spec)
     names = [str(n) for n in ds.data_vars]
     if var:
         unknown = [v for v in var if v not in names]
