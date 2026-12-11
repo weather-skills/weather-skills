@@ -1,6 +1,6 @@
 ---
 name: mask
-description: "Set a weather-skills Zarr's values to NaN wherever other Zarrs have no value (--valid-in) or a 0/1 mask is 0 (--true-in); every other value is unchanged. Works on gridded and station datasets. Use to keep only the days and points where every source has data before comparing products, or to blank out cells or dates a 0/1 mask (an indicator output, a land mask) rules out. To cut to a region's boundary, use clip-region."
+description: "Set a weather-skills Zarr's values to NaN wherever other Zarrs have no value (--valid-in) or a 0/1 mask is 0 (--true-in); every other value is unchanged. Works on gridded and station datasets. Use to keep only the days and points where every source has data before comparing products, to keep only land cells, or to hide the cells or dates a 0/1 indicator rules out before plotting, taking quantiles or building a climatology. To cut to a region's boundary, use clip-region."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/mask.py *)
@@ -49,3 +49,17 @@ for p in tahmo lr nrt chirps imerg; do
 done
 ```
 Every masked file then has the same days and stations, so scores, quantiles and extremes compare like with like.
+
+Show rainfall anomalies only where they agree with the MJO, for a map where the other cells are blank. `indicator` takes all `and` or all `or`, so build each case and add them (they never overlap):
+```bash
+indicator -i anom.zarr -o wet.zarr --rule 'precip > 0mm/d and olr_mjo <= -5W/m2'
+indicator -i anom.zarr -o dry.zarr --rule 'precip < 0mm/d and olr_mjo >= 5W/m2'
+concat -i wet.zarr -i dry.zarr --dim kind --coords wet,dry -o kinds.zarr
+summarize-dim -i kinds.zarr --dim kind --method sum -o consistent.zarr
+uv run ${CLAUDE_SKILL_DIR}/scripts/mask.py -i anom.zarr -v precip --true-in consistent.zarr -o anom_mjo.zarr
+```
+
+Land cells only, from an `indicator` land mask with no `time` (see `indicator`):
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/mask.py -i chirps.zarr --true-in land.zarr -o chirps_land.zarr
+```
