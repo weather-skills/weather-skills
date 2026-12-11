@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py *)
 metadata:
-  version: "0.0.13"
+  version: "0.0.14"
   catalog-group: transforms
 ---
 
@@ -37,7 +37,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.
 - Intervals must not overlap: each label's interval must end at or before the next label. Back-to-back windows pass; a rolling series is refused, so keep a non-overlapping subset of times first. A single interval always passes, so week 1 picked from many inits converts one total per init.
 - Totals keep `comment: overlapping samples` in `cell_methods`.
 - Keep `--min-coverage 1.0`. A lower value multiplies an incomplete interval's mean by the full period, filling missing days with that mean; the skill warns and keeps `aggregation_coverage` to mark those estimates.
-- When no interval meets `--min-coverage`, it exits non-zero; usually the data end before the last period does, so end the input on the last available day.
+- When no interval meets `--min-coverage`, it exits non-zero; usually the data end before the last period does, so end the input on the last available day. If the input already ends on complete days, the source is missing samples inside the period: report that it has no complete observed total, or use another source, rather than lowering `--min-coverage`.
 
 ### Example
 ```bash

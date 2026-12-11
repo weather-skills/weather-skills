@@ -27,7 +27,7 @@ from weather_skills_core.units import (
 )
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.13"
+_SKILL_VERSION = "0.0.14"
 
 # Added to cell_methods by regularize-time; kept on the totals.
 OVERLAPPING_SAMPLES = "overlapping samples"
@@ -127,7 +127,9 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
         "usually end before the period does: fetch a window that ends on or "
         "before the latest available day (e.g. resolve-time <query> --as-of "
         "<the fetcher's --probe-latest day>). A forecast init may not reach "
-        "that lead yet."
+        "that lead yet. If the window already ends on complete days, the source "
+        "is missing samples inside it: say that period has no complete observed "
+        "total, or use another source. Do not lower --min-coverage."
     )
     if dim not in ds.dims:
         # One window per value: the window axis was selected down to a scalar, or is unknown.

@@ -443,6 +443,7 @@ def test_convert_no_complete_interval_error_suggests_fix(tmp_path, convert_to_to
         run_skill(convert_to_totals, "-i", str(src), "-o", str(tmp_path / "out.zarr"))
     err = capsys.readouterr().err
     assert "--probe-latest" in err and "2026-01-01" in err
+    assert "Do not lower --min-coverage" in err
 
 
 def _weekly_means(step_days, n):
