@@ -11,6 +11,7 @@ import json
 import math
 
 import numpy as np
+import pandas as pd
 from weather_skills_core import Dataset, UsageError, weather_skill
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
@@ -31,31 +32,24 @@ _KEY_ATTRS = (
 )
 
 
-def _plain(da):
-    return da.pint.magnitude if getattr(getattr(da, "pint", None), "units", None) else da
-
-
-def _numpy(da):
-    data = _plain(da)
-    data = data.values if hasattr(data, "values") else data
+def _values(da):
+    """Plain NumPy values of a DataArray, pint units stripped."""
+    data = da.pint.magnitude if getattr(da.pint, "units", None) else da.values
     return np.asarray(data.compute() if hasattr(data, "compute") else data)
 
 
 def _units(da):
-    u = getattr(getattr(da, "pint", None), "units", None)
-    if u is not None:
-        return f"{u:~cf}"
-    return da.attrs.get("units") or None
+    u = getattr(da.pint, "units", None)
+    return f"{u:~cf}" if u is not None else da.attrs.get("units")
 
 
 def _fmt(v):
+    """A NumPy value as a JSON-ready one: dates as text, NaN as None."""
     if isinstance(v, np.datetime64):
         s = str(np.datetime_as_string(v, timezone="naive"))
         return s.split("T", 1)[0] if "T00:00:00" in s else s
     if isinstance(v, np.timedelta64):
         # Lead times as "7 days" / "0 days 03:00:00", not raw nanoseconds.
-        import pandas as pd
-
         td = pd.Timedelta(v)
         if pd.isna(td):
             return "NaT"
@@ -63,21 +57,9 @@ def _fmt(v):
             return f"{td.days} day" if td.days == 1 else f"{td.days} days"
         return str(td)
     v = v.item() if isinstance(v, np.generic) else v
-    return v if type(v) in (int, float, str, bool) else str(v)
-
-
-def _jsonable(v):
     if isinstance(v, float) and not math.isfinite(v):
         return None
-    return v
-
-
-def _show(v):
-    if v is None:
-        return "nan"
-    if isinstance(v, float):
-        return "nan" if not math.isfinite(v) else f"{v:g}"
-    return str(v)
+    return v if type(v) in (int, float, str, bool) else str(v)
 
 
 def _clip(v):
@@ -85,124 +67,10 @@ def _clip(v):
     return s if len(s) <= _MAX_ATTR_CHARS else f"{s[:_MAX_ATTR_CHARS]}… ({len(s)} chars)"
 
 
-def _split_spec(ds, flag, spec):
-    dim, sep, value = spec.partition("=")
-    if not sep or not value:
-        raise UsageError(f"{flag} {spec!r}: expected DIM=VALUE.")
-    if dim not in ds.dims:
-        raise UsageError(
-            f"{flag} {spec!r}: no dimension {dim!r}; dimensions: {', '.join(map(str, ds.dims))}."
-        )
-    return dim, value
-
-
-def _apply_isel(ds, spec):
-    dim, value = _split_spec(ds, "--isel", spec)
-    try:
-        if ":" in value:
-            start, stop = (int(x) if x else None for x in value.split(":", 1))
-            out = ds.isel({dim: slice(start, stop)})
-        else:
-            out = ds.isel({dim: int(value)})
-    except ValueError:
-        raise UsageError(f"--isel {spec!r}: positions must be integers.") from None
-    except IndexError:
-        raise UsageError(f"--isel {spec!r}: {dim} has {ds.sizes[dim]} entries.") from None
-    if dim in out.dims and not out.sizes[dim]:
-        raise UsageError(f"--isel {spec!r}: selects nothing; {dim} has {ds.sizes[dim]} entries.")
-    return out
-
-
-def _apply_sel(ds, spec):
-    dim, value = _split_spec(ds, "--sel", spec)
-    if dim not in ds.coords:
-        raise UsageError(f"--sel {spec!r}: {dim} has no coordinate values; use --isel.")
-    numeric = ds[dim].dtype.kind in "iuf"
-    span = f"{_show(_fmt(ds[dim].values[0]))} to {_show(_fmt(ds[dim].values[-1]))}"
-    try:
-        if "/" in value:
-            start, stop = (x or None for x in value.split("/", 1))
-            if numeric:
-                start, stop = (None if x is None else float(x) for x in (start, stop))
-            out = ds.sel({dim: slice(start, stop)})
-        elif numeric:
-            out = ds.sel({dim: float(value)}, method="nearest")
-        else:
-            out = ds.sel({dim: value})
-    except (KeyError, ValueError, TypeError):
-        raise UsageError(f"--sel {spec!r}: no match; {dim} runs {span}.") from None
-    if dim in out.dims and not out.sizes[dim]:
-        raise UsageError(f"--sel {spec!r}: selects nothing; {dim} runs {span}.")
-    return out
-
-
-def _preview(vals, n):
-    if len(vals) <= n:
-        return list(vals), False
-    h = max(1, n // 2)
-    t = n - h
-    if t <= 0:
-        return [vals[0], "…"], True
-    return [*vals[:h], "…", *vals[-t:]], True
-
-
-def _var_info(name, da):
-    return {
-        "name": name,
-        "dims": list(da.dims),
-        "shape": [int(s) for s in da.shape],
-        "dtype": str(_plain(da).dtype),
-        "units": _units(da),
-        "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
-    }
-
-
-def _var_stats(da, max_values, skip_nan):
-    arr = _numpy(da)
-    want = max_values
-    n = int(arr.size)
-    kind = arr.dtype.kind
-    stats = {"n": n, "n_finite": None, "n_nan": None, "min": None, "max": None, "mean": None}
-    sample = []
-    if kind in "biufmM" and n:
-        # One pass over blocks along the first axis: no full-size copies of a
-        # large array.
-        n_finite, total, lo, hi = 0, 0.0, None, None
-        blocks = arr.reshape(arr.shape[0], -1) if arr.ndim else arr.reshape(1, 1)
-        step = max(1, 10_000_000 // max(1, blocks.shape[1]))
-        for start in range(0, blocks.shape[0], step):
-            block = blocks[start : start + step].reshape(-1)
-            if kind == "f":
-                block = block[np.isfinite(block)]
-            elif kind in "mM":
-                block = block[~np.isnat(block)]
-            if not block.size:
-                continue
-            n_finite += int(block.size)
-            lo = block.min() if lo is None else min(lo, block.min())
-            hi = block.max() if hi is None else max(hi, block.max())
-            if kind not in "mM":
-                total += float(block.sum(dtype="float64"))
-            if skip_nan and len(sample) < want:
-                sample.extend(_fmt(v) for v in block[: want - len(sample)])
-        stats["n_finite"], stats["n_nan"] = n_finite, n - n_finite
-        if n_finite:
-            stats["min"], stats["max"] = _jsonable(_fmt(lo)), _jsonable(_fmt(hi))
-            if kind not in "mM":
-                stats["mean"] = _jsonable(total / n_finite)
-    if skip_nan and stats["n_finite"] is not None:
-        truncated = stats["n_finite"] > len(sample)
-    else:
-        # The first values in order, NaN included, so they line up with the coordinates.
-        sample = [_fmt(v) for v in arr.reshape(-1)[:want]]
-        truncated = n > len(sample)
-    if truncated:
-        sample.append("…")
-    return {
-        **stats,
-        "sample": [_jsonable(v) for v in sample],
-        "sample_truncated": truncated,
-    }
+def _show(v):
+    if v is None:
+        return "nan"
+    return f"{v:g}" if isinstance(v, float) else str(v)
 
 
 @weather_skill(
@@ -251,10 +119,47 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
     """Print a short summary of a Zarr: dimensions, coordinates, and each variable's dims, dtype and units; value statistics on request."""
     if not 1 <= max_values <= _MAX_VALUES_CAP:
         raise UsageError(f"--max-values must be 1 to {_MAX_VALUES_CAP}.")
-    for spec in isel or []:
-        ds = _apply_isel(ds, spec)
-    for spec in sel or []:
-        ds = _apply_sel(ds, spec)
+
+    for flag, spec in [("--isel", s) for s in isel or []] + [("--sel", s) for s in sel or []]:
+        dim, _, value = spec.partition("=")
+        if dim not in ds.dims or not value:
+            raise UsageError(
+                f"{flag} {spec!r}: expected DIM=VALUE with DIM one of {', '.join(map(str, ds.dims))}."
+            )
+        if flag == "--isel":
+            where = f"{dim} has {ds.sizes[dim]} entries"
+            try:
+                if ":" in value:
+                    start, stop = (int(x) if x else None for x in value.split(":", 1))
+                    picked = ds.isel({dim: slice(start, stop)})
+                else:
+                    picked = ds.isel({dim: int(value)})
+            except ValueError:
+                raise UsageError(f"--isel {spec!r}: positions must be integers.") from None
+            except IndexError:
+                raise UsageError(f"--isel {spec!r}: {where}.") from None
+        else:
+            if dim not in ds.coords:
+                raise UsageError(f"--sel {spec!r}: {dim} has no coordinate values; use --isel.")
+            labels = _values(ds[dim])
+            where = f"{dim} runs {_show(_fmt(labels[0]))} to {_show(_fmt(labels[-1]))}"
+            numeric = labels.dtype.kind in "iuf"
+            try:
+                if "/" in value:
+                    start, stop = (x or None for x in value.split("/", 1))
+                    if numeric:
+                        start, stop = (x and float(x) for x in (start, stop))
+                    picked = ds.sel({dim: slice(start, stop)})
+                elif numeric:
+                    picked = ds.sel({dim: float(value)}, method="nearest")
+                else:
+                    picked = ds.sel({dim: value})
+            except (KeyError, ValueError, TypeError):
+                raise UsageError(f"--sel {spec!r}: no match; {where}.") from None
+        if dim in picked.dims and not picked.sizes[dim]:
+            raise UsageError(f"{flag} {spec!r}: selects nothing; {where}.")
+        ds = picked
+
     names = [str(n) for n in ds.data_vars]
     if var:
         unknown = [v for v in var if v not in names]
@@ -268,11 +173,15 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
         shown_names = names[:_MAX_VARS]
     omitted = [n for n in names if n not in shown_names]
 
-    dims = {str(k): int(v) for k, v in ds.sizes.items()}
     coords = []
     for name, da in ds.coords.items():
-        arr = _numpy(da).reshape(-1)
-        values, truncated = _preview([_fmt(v) for v in arr], max_values)
+        arr = _values(da).reshape(-1)
+        values = [_fmt(x) for x in arr[:max_values]]
+        if arr.size > max_values:
+            # Long coordinates: the first and last values around "…".
+            tail = max_values // 2
+            values = [*values[: max_values - tail], "…"]
+            values += [_fmt(x) for x in arr[arr.size - tail :]] if tail else []
         coords.append(
             {
                 "name": name,
@@ -281,37 +190,63 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
                 "units": _units(da),
                 "size": int(arr.size),
                 "values": values,
-                "truncated": truncated,
+                "truncated": arr.size > max_values,
             }
         )
-    # Values are read only when the caller narrowed the request or asked for them.
+
+    # Data values are read only when the caller narrowed the request or asked for them.
     with_stats = stats or bool(var or isel or sel)
     data_vars = []
     for name in shown_names:
-        info = _var_info(name, ds[name])
+        da = ds[name]
+        v = {
+            "name": name,
+            "dims": list(da.dims),
+            "shape": [int(s) for s in da.shape],
+            "dtype": str(da.dtype),
+            "units": _units(da),
+            "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
+        }
         if with_stats:
-            info.update(_var_stats(ds[name], max_values, skip_nan))
-        data_vars.append(info)
+            flat = _values(da).reshape(-1)
+            kind = flat.dtype.kind
+            v.update(n=int(flat.size), n_finite=None, n_nan=None, min=None, max=None, mean=None)
+            valid = flat
+            if kind in "biufmM" and flat.size:
+                if kind in "fmM":
+                    valid = flat[~np.isnat(flat)] if kind in "mM" else flat[np.isfinite(flat)]
+                v["n_finite"], v["n_nan"] = int(valid.size), int(flat.size - valid.size)
+                if valid.size:
+                    v["min"], v["max"] = _fmt(valid.min()), _fmt(valid.max())
+                    if kind not in "mM":
+                        v["mean"] = _fmt(float(valid.sum(dtype="float64")) / valid.size)
+            # The first cells in order, NaN included, so they line up with the
+            # coordinates; with --skip-nan the first finite values.
+            pool = valid if skip_nan else flat
+            v["sample"] = [_fmt(x) for x in pool[:max_values]]
+            v["sample_truncated"] = pool.size > max_values
+            if v["sample_truncated"]:
+                v["sample"].append("…")
+        data_vars.append(v)
     # Dataset-level attrs, minus the processing history (the provenance skill reads that).
     attrs = {str(k): _clip(v) for k, v in ds.attrs.items() if k != "weather_skills_history"}
 
     if format == "json":
+        omitted_json = {"count": len(omitted), "names": omitted[:_MAX_NAMES]}
+        dims = {str(k): int(n) for k, n in ds.sizes.items()}
         payload = {"dims": dims, "coords": coords, "data_vars": data_vars, "attrs": attrs}
-        payload["omitted_data_vars"] = {"count": len(omitted), "names": omitted[:_MAX_NAMES]}
-        print(json.dumps(payload, indent=2))
+        print(json.dumps({**payload, "omitted_data_vars": omitted_json}, indent=2))
         return
 
     print("Dimensions:")
-    for name, size in dims.items():
+    for name, size in ds.sizes.items():
         print(f"  {name}: {size}")
     print("\nCoordinates:")
     for c in coords:
         units = f" [{c['units']}]" if c["units"] else ""
-        dims_s = ", ".join(c["dims"]) or "scalar"
         extra = f"  ({c['size']} values)" if c["truncated"] else ""
-        shown = ", ".join(_show(v) for v in c["values"])
-        print(f"  {c['name']} ({dims_s}) {c['dtype']}{units}")
-        print(f"    {shown}{extra}")
+        print(f"  {c['name']} ({', '.join(c['dims']) or 'scalar'}) {c['dtype']}{units}")
+        print(f"    {', '.join(_show(x) for x in c['values'])}{extra}")
     print("\nData variables:")
     for v in data_vars:
         units = f" [{v['units']}]" if v["units"] else ""
@@ -328,11 +263,8 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
                 f"min {_show(v['min'])}  max {_show(v['max'])}{mean}"
             )
         shown = ", ".join(_show(x) for x in v["sample"]) or "(no finite values)"
-        of = (
-            f"{v['n_finite']} finite cells"
-            if skip_nan and v["n_finite"] is not None
-            else f"{v['n']} cells"
-        )
+        finite_only = skip_nan and v["n_finite"] is not None
+        of = f"{v['n_finite']} finite cells" if finite_only else f"{v['n']} cells"
         extra = f"  ({len(v['sample']) - 1} of {of})" if v["sample_truncated"] else ""
         print(f"    sample: {shown}{extra}")
     if omitted:

@@ -356,7 +356,7 @@ def test_sel_numeric_picks_nearest(tmp_path, inspect_zarr, capsys):
 @pytest.mark.parametrize(
     "args, message",
     [
-        (["--isel", "member=0"], "no dimension 'member'"),
+        (["--isel", "member=0"], "DIM one of station_id, time"),
         (["--isel", "time"], "expected DIM=VALUE"),
         (["--isel", "time=10"], "time has 10 entries"),
         (["--isel", "time=x"], "positions must be integers"),
