@@ -88,7 +88,8 @@ def _sum_cell_methods_dim(da, dim: str | None) -> str:
     default=1.0,
     help=(
         "Drop intervals whose aggregation_coverage is below this (0–1). Default 1.0; "
-        "lower only when a task explicitly wants estimated totals from incomplete bins."
+        "lower for samples missing inside a window that ends on complete days; "
+        "those totals are estimates."
     ),
 )
 @weather_skill.argument("--time-dim")
@@ -134,7 +135,10 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
         "usually end before the period does: fetch a window that ends on or "
         "before the latest available day (e.g. resolve-time <query> --as-of "
         "<the fetcher's --probe-latest day>). A forecast init may not reach "
-        "that lead yet."
+        "that lead yet. If the window already ends on complete days, the source "
+        "is missing samples inside it: rerun with --min-coverage just below the "
+        "reported coverage and tell the user the total is an estimate, with the "
+        "missing share filled at the period's mean rate."
     )
     if dim not in ds.dims:
         # One window per value: the window axis was selected down to a scalar, or is unknown.
@@ -217,7 +221,8 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
                 f"WARNING: {partial} incomplete bin(s) converted (--min-coverage "
                 f"{min_coverage}); their missing samples are filled with the bin's mean "
                 f"rate, so those totals are estimates, not observed totals. See "
-                f"{AGGREGATION_COVERAGE_COORD!r} in the output.",
+                f"{AGGREGATION_COVERAGE_COORD!r} in the output; state the estimate and the missing "
+                "share when reporting them.",
                 file=sys.stderr,
             )
     return out
