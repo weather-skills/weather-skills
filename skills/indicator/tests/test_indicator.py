@@ -394,7 +394,7 @@ def test_weekly_rates_probability(tmp_path, indicator_fn, capsys):
 @pytest.mark.parametrize(
     "units, rule, hint",
     [
-        ("mm day-1", "precip sum 3d >= 20mm", "run convert-to-totals"),
+        ("mm day-1", "precip sum 3d >= 20mm", "then convert-to-totals"),
         ("mm", "precip >= 5mm/day", "write the threshold as an amount"),
         ("kg m-2 s-1", "precip >= 5mm/day", "run unit-convert"),
         ("mm", "precip >= 5", "--rule 'precip >= 5mm'"),
