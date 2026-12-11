@@ -9,6 +9,7 @@
 
 import json
 import math
+import sys
 
 import numpy as np
 import pandas as pd
@@ -22,7 +23,7 @@ _MAX_VALUES_CAP = 100  # values per coordinate and per data sample
 _MAX_VARS = 20  # data variables summarized without --var
 _MAX_NAMES = 50  # names listed for the data variables left out
 _MAX_ATTR_CHARS = 200  # characters per attribute value
-_MAX_STAT_CELLS = 10_000_000  # cells per variable read for statistics (about 80 MB)
+_MAX_STAT_CELLS = 10_000_000  # cells per variable read for --stats / --values (about 80 MB)
 # Variable attrs worth showing: what the values are and how they were made.
 _KEY_ATTRS = (
     "long_name",
@@ -108,15 +109,21 @@ def _show(v):
 @weather_skill.argument(
     "--stats",
     action="store_true",
-    help="Print value statistics and samples for every summarized variable. "
-    "They are printed anyway when --var, --isel or --sel is given.",
+    help="Print finite/NaN counts, min, max and mean of each summarized variable "
+    f"(of the --isel / --sel selection). Up to {_MAX_STAT_CELLS} cells per variable.",
+)
+@weather_skill.argument(
+    "--values",
+    action="store_true",
+    help="Print the first --max-values cells of each summarized variable "
+    f"(of the --isel / --sel selection). Up to {_MAX_STAT_CELLS} cells per variable.",
 )
 @weather_skill.argument(
     "--skip-nan",
     action="store_true",
-    help="Sample only finite values (first ones found) instead of the first cells with NaN.",
+    help="With --values, print the first finite values instead of the first cells.",
 )
-def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwargs):
+def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, values, **kwargs):
     """Print a short summary of a Zarr: dimensions, coordinates, and each variable's dims, dtype and units; value statistics on request."""
     if not 1 <= max_values <= _MAX_VALUES_CAP:
         raise UsageError(f"--max-values must be 1 to {_MAX_VALUES_CAP}.")
@@ -177,12 +184,12 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
     coords = []
     for name, da in ds.coords.items():
         arr = _values(da).reshape(-1)
-        values = [_fmt(x) for x in arr[:max_values]]
+        preview = [_fmt(x) for x in arr[:max_values]]
         if arr.size > max_values:
             # Long coordinates: the first and last values around "…".
             tail = max_values // 2
-            values = [*values[: max_values - tail], "…"]
-            values += [_fmt(x) for x in arr[arr.size - tail :]] if tail else []
+            preview = [*preview[: max_values - tail], "…"]
+            preview += [_fmt(x) for x in arr[arr.size - tail :]] if tail else []
         coords.append(
             {
                 "name": name,
@@ -190,13 +197,11 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
                 "dtype": str(arr.dtype),
                 "units": _units(da),
                 "size": int(arr.size),
-                "values": values,
+                "values": preview,
                 "truncated": arr.size > max_values,
             }
         )
 
-    # Data values are read only when the caller narrowed the request or asked for them.
-    with_stats = stats or bool(var or isel or sel)
     data_vars = []
     for name in shown_names:
         da = ds[name]
@@ -208,32 +213,44 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
             "units": _units(da),
             "attrs": {k: _clip(da.attrs[k]) for k in _KEY_ATTRS if da.attrs.get(k) is not None},
         }
-        if with_stats and da.size > _MAX_STAT_CELLS:
-            v["stats_skipped"] = (
-                f"{da.size} cells, over the {_MAX_STAT_CELLS} limit for statistics; "
-                "narrow with --isel / --sel, or use summarize-dim for large reductions"
+        data_vars.append(v)
+        # Data values are read only on request, and only for a small enough selection.
+        if not (stats or values):
+            continue
+        if da.size > _MAX_STAT_CELLS:
+            print(
+                f"warning: {name} has {da.size} cells, over the {_MAX_STAT_CELLS} limit for "
+                "--stats / --values; narrow it with --isel / --sel, or reduce it with "
+                "aggregate-temporal or summarize-dim and inspect the result.",
+                file=sys.stderr,
             )
-        elif with_stats:
-            flat = _values(da).reshape(-1)
-            kind = flat.dtype.kind
+            continue
+        flat = _values(da).reshape(-1)
+        kind = flat.dtype.kind
+        valid = flat
+        if kind in "fmM":
+            valid = flat[~np.isnat(flat)] if kind in "mM" else flat[np.isfinite(flat)]
+        if stats:
             v.update(n=int(flat.size), n_finite=None, n_nan=None, min=None, max=None, mean=None)
-            valid = flat
-            if kind in "biufmM" and flat.size:
-                if kind in "fmM":
-                    valid = flat[~np.isnat(flat)] if kind in "mM" else flat[np.isfinite(flat)]
+            if kind in "biufmM":
                 v["n_finite"], v["n_nan"] = int(valid.size), int(flat.size - valid.size)
                 if valid.size:
                     v["min"], v["max"] = _fmt(valid.min()), _fmt(valid.max())
                     if kind not in "mM":
                         v["mean"] = _fmt(float(valid.sum(dtype="float64")) / valid.size)
+        if values:
             # The first cells in order, NaN included, so they line up with the
             # coordinates; with --skip-nan the first finite values.
             pool = valid if skip_nan else flat
             v["sample"] = [_fmt(x) for x in pool[:max_values]]
+            v["sample_of"] = (
+                f"{pool.size} finite cells"
+                if pool is valid and kind in "fmM"
+                else f"{pool.size} cells"
+            )
             v["sample_truncated"] = pool.size > max_values
             if v["sample_truncated"]:
                 v["sample"].append("…")
-        data_vars.append(v)
     # Dataset-level attrs, minus the processing history (the provenance skill reads that).
     attrs = {str(k): _clip(v) for k, v in ds.attrs.items() if k != "weather_skills_history"}
 
@@ -260,21 +277,19 @@ def inspect_zarr(ds, format, max_values, skip_nan, var, isel, sel, stats, **kwar
         print(f"  {v['name']} ({', '.join(v['dims'])}) {v['dtype']} {shape}{units}")
         for key, val in v["attrs"].items():
             print(f"    {key}: {val}")
-        if "stats_skipped" in v:
-            print(f"    values not read: {v['stats_skipped']}")
-        if "sample" not in v:
-            continue
-        if v["n_finite"] is not None:
-            mean = f"  mean {_show(v['mean'])}" if v["mean"] is not None else ""
-            print(
-                f"    finite {v['n_finite']}/{v['n']}  "
-                f"min {_show(v['min'])}  max {_show(v['max'])}{mean}"
+        if "n" in v:
+            counts = (
+                f"finite {v['n_finite']}/{v['n']}" if v["n_finite"] is not None else f"n {v['n']}"
             )
-        shown = ", ".join(_show(x) for x in v["sample"]) or "(no finite values)"
-        finite_only = skip_nan and v["n_finite"] is not None
-        of = f"{v['n_finite']} finite cells" if finite_only else f"{v['n']} cells"
-        extra = f"  ({len(v['sample']) - 1} of {of})" if v["sample_truncated"] else ""
-        print(f"    sample: {shown}{extra}")
+            mean = f"  mean {_show(v['mean'])}" if v["mean"] is not None else ""
+            span = f"  min {_show(v['min'])}  max {_show(v['max'])}" if v["n_finite"] else ""
+            print(f"    {counts}{span}{mean}")
+        if "sample" in v:
+            shown = ", ".join(_show(x) for x in v["sample"]) or "(no finite values)"
+            extra = (
+                f"  ({len(v['sample']) - 1} of {v['sample_of']})" if v["sample_truncated"] else ""
+            )
+            print(f"    sample: {shown}{extra}")
     if omitted:
         listed = ", ".join(omitted[:_MAX_NAMES]) + (" …" if len(omitted) > _MAX_NAMES else "")
         print(f"  … {len(omitted)} more, not summarized (pass --var NAME): {listed}")
