@@ -1176,3 +1176,32 @@ def test_hour_group_without_its_offset_is_refused(tmp_path, summarize_dim, capsy
             "mean",
         )
     assert "does not hold the calendar hour_group" in capsys.readouterr().err
+
+
+def test_hourly_steps_at_a_half_hour_offset_go_by_their_start_hour(tmp_path, summarize_dim):
+    """With UTC+5:30 each hourly step straddles two local hours; it counts in the first."""
+    import numpy as np
+
+    times = np.datetime64("2024-01-01T00", "ns") + np.arange(48) * np.timedelta64(1, "h")
+    local_hour = (np.arange(48) * 60 + 330) // 60 % 24
+    ds = xr.Dataset(
+        {
+            "t2m": (
+                ("time", "latitude", "longitude"),
+                local_hour[:, None, None] * 1.0,
+                {"units": "K"},
+            )
+        },
+        coords={"time": times, "latitude": [0.0], "longitude": [0.0]},
+    )
+    ds = ds.assign_coords(hour=("time", local_hour))
+    ds["hour"].attrs["utc_offset_hours"] = 5.5
+    src = write_zarr(ds, tmp_path / "in.zarr")
+    out = tmp_path / "out.zarr"
+    run_skill(
+        summarize_dim, "-i", str(src), "-o", str(out),
+        "--by", "hour", "--method", "mean", "--min-coverage", "0",
+    )  # fmt: skip
+    got = xr.open_zarr(out, consolidated=True)["t2m"]
+    assert got["hour"].values.tolist() == list(range(24))
+    assert got.squeeze().values.tolist() == [float(h) for h in range(24)]

@@ -513,3 +513,17 @@ def test_bad_hour_ranges(tmp_path, label_group, spec, message, capsys):
     with pytest.raises(SystemExit):
         run_skill(label_group, "-i", str(src), "-o", str(tmp_path / "o.zarr"), "--time", spec)
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("n_time", "offset", "message"),
+    [(5, "-3", "shorter than a day"), (5, "15", "between -12 and 14")],
+)
+def test_utc_offset_refusals(tmp_path, label_group, capsys, n_time, offset, message):
+    src = write_zarr(make_gridded(n_time=n_time), tmp_path / "in.zarr")
+    with pytest.raises(SystemExit):
+        run_skill(
+            label_group, "-i", str(src), "-o", str(tmp_path / "o.zarr"),
+            "--time", "month", "--utc-offset", offset,
+        )  # fmt: skip
+    assert message in capsys.readouterr().err

@@ -67,6 +67,8 @@ def label_group(ds, level, geojson, property, time, utc_offset, **kwargs):
         raise UsageError("pass at least one of --level, --geojson, --time")
     if utc_offset and not time:
         raise UsageError("--utc-offset goes with --time")
+    if not -12 <= utc_offset <= 14:
+        raise UsageError(f"--utc-offset must be between -12 and 14 hours, got {utc_offset:g}")
 
     if level is not None or geojson is not None:
         # Grid (lat/lon dims) or stations (1-D lat/lon coords on one station dim).
@@ -235,7 +237,15 @@ def label_group(ds, level, geojson, property, time, utc_offset, **kwargs):
             # Overlapping cells are rolling windows: each goes by its label (its anchor).
             if not (cells[order][1:, 0] < cells[order][:-1, 1]).any():
                 start = ds[bounds][:, 0]
-        start = start + pd.Timedelta(hours=utc_offset)
+        if utc_offset:
+            # A step of a day or longer has no time of day to shift; it keeps its own day.
+            gaps = pd.to_timedelta(np.diff(np.sort(start.values)))
+            if gaps.size and gaps.min() >= pd.Timedelta(days=1):
+                raise UsageError(
+                    "--utc-offset needs steps shorter than a day; daily and longer steps keep "
+                    "the day they are stamped on"
+                )
+            start = start + pd.Timedelta(hours=utc_offset)
         month = start.dt.month.values
         group_label = np.full(month.shape, "", dtype=object)
         # Months of a group that crosses December before its first month.
@@ -271,7 +281,7 @@ def label_group(ds, level, geojson, property, time, utc_offset, **kwargs):
             if first > 23 or end > 24 or first % 24 == end % 24:
                 raise UsageError(
                     f"--time {token!r} is not an hour range; pass START-END with START in "
-                    "0..23, END in 0..24 and START != END, like 00-03 or 21-00"
+                    "0..23 and END in 0..24, covering 1 to 23 hours, like 00-03 or 21-00"
                 )
             hours = [(first + i) % 24 for i in range((end - first) % 24)]
             if taken & set(hours):

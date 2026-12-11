@@ -28,7 +28,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/label_group.py -i IN.zarr -o OUT.zarr \
 - `--geojson` — label by the polygons of this GeoJSON FeatureCollection instead.
 - `--property` — with `--geojson`: the feature property holding each polygon's label; every feature must have it.
 - `--time` — repeatable. `month`, `year`, `dayofyear`, `hour`, month groups as comma-separated runs of month initials (`MAM,OND`), or hour ranges as comma-separated `START-END` (`00-03,03-06`; END is exclusive and may wrap past midnight, `21-00`, `22-02`).
-- `--utc-offset` — with `--time`: hours added to UTC before labelling, so labels are in local time (`3` for East Africa Time). Default 0.
+- `--utc-offset` — with `--time`: hours added to UTC before labelling, so labels are in local time (`3` for East Africa Time, `5.5` for India), from -12 to 14. Needs steps shorter than a day; daily and longer steps keep the day they are stamped on. Default 0.
 
 Pass at least one of `--level`, `--geojson`, `--time`; `--level` and `--geojson` are mutually exclusive.
 

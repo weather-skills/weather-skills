@@ -272,7 +272,7 @@ def summarize_dim(ds, variable, dim, by, method, quantile, lat_weighted, min_cov
                 for k in range(-24, n + 25)
                 if k % every == 0
             ]
-            longer_than_a_day = True
+            longer_than_a_day = longer_than_an_hour = True
         else:
             step = parse_aggregation_period(period) if period else infer_timestep(ds, "time")
             step = datetime.timedelta(seconds=float(step.to("second").magnitude))
@@ -280,6 +280,7 @@ def summarize_dim(ds, variable, dim, by, method, quantile, lat_weighted, min_cov
             n = round((times[-1] - first) / step)
             full = [first + i * step for i in range(-margin, n + margin + 1)]
             longer_than_a_day = step > datetime.timedelta(days=1)
+            longer_than_an_hour = step > datetime.timedelta(hours=1)
         full = (
             pd.DatetimeIndex(full) if isinstance(times, pd.DatetimeIndex) else xr.CFTimeIndex(full)
         )
@@ -359,10 +360,11 @@ def summarize_dim(ds, variable, dim, by, method, quantile, lat_weighted, min_cov
                         f"--by {b!r} does not hold the calendar {b} of each time step, as "
                         "label-group writes it, so its full calendar period is unknown"
                     )
-                # A step of a day or less belongs to the day it is stamped on; hour labels
-                # need steps inside one hour.
+                # A step of a day or less belongs to the day it is stamped on, and one of an
+                # hour or less to the hour it starts in.
                 crossing = rebuilt[b][at] != rebuilt_end[b][at]
-                if (longer_than_a_day or b in ("hour", "hour_group")) and crossing.any():
+                too_long = longer_than_an_hour if b in ("hour", "hour_group") else longer_than_a_day
+                if too_long and crossing.any():
                     raise UsageError(
                         f"the {period or 'time'} step starting {times[np.argmax(crossing)]} runs "
                         f"into the next --by {b} group, so the group would take in time outside "
