@@ -394,7 +394,7 @@ def test_weekly_rates_probability(tmp_path, indicator_fn, capsys):
 @pytest.mark.parametrize(
     "units, rule, hint",
     [
-        ("mm day-1", "precip sum 3d >= 20mm", "run convert-to-totals"),
+        ("mm day-1", "precip sum 3d >= 20mm", "then convert-to-totals"),
         ("mm", "precip >= 5mm/day", "write the threshold as an amount"),
         ("kg m-2 s-1", "precip >= 5mm/day", "run unit-convert"),
         ("mm", "precip >= 5", "--rule 'precip >= 5mm'"),
@@ -821,3 +821,12 @@ def test_output_keeps_input_dim_order(tmp_path, indicator_fn):
     mask = xr.open_zarr(out, consolidated=True)["indicator"]
     assert mask.dims == ("number", "step", "latitude", "longitude")
     np.testing.assert_array_equal(mask.isel(number=0, step=0).values, [[0.0, 1.0]])
+
+
+def test_missing_variable_names_the_flag(tmp_path, indicator_fn, capsys):
+    src = write_zarr(_daily(3), tmp_path / "in.zarr")
+    with pytest.raises(SystemExit):
+        run_skill(
+            indicator_fn, "-i", str(src), "-o", str(tmp_path / "o.zarr"), "--rule", "tp >= 5mm"
+        )
+    assert "['precip']; name one with -v NAME" in capsys.readouterr().err

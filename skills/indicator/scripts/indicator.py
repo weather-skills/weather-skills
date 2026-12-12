@@ -308,7 +308,8 @@ def evaluate_spec(
         name = variable_override or clause.variable
         if name not in ds:
             raise UsageError(
-                f"variable {name!r} missing from --input. Available: {list(ds.data_vars)}"
+                f"variable {name!r} missing from --input. Available: {list(ds.data_vars)}; "
+                "name one with -v NAME"
             )
         _check_units(ds[name], clause.units, source=spec.source, clause_text=text.strip())
         dims = ds[name].dims
@@ -401,8 +402,13 @@ def _check_units(da: xr.DataArray, units: str | None, source: str, clause_text: 
         return
     extra = (ureg.Unit(units) / ureg.Unit(data_units)).dimensionality
     if extra == {"[time]": 1}:
-        fix = f"run convert-to-totals first to turn the rate {da.name!r} into amounts"
-    elif extra == {"[time]": -1}:
+        raise UsageError(
+            f"{da.name!r} is a rate in {data_units!r} but its threshold in --rule {source!r} "
+            f"is an amount in {units!r}; indicator compares values as stored. Turn the rates "
+            "into amounts first: aggregate-temporal --period daily (or weekly), then "
+            "convert-to-totals, and run indicator on its output."
+        )
+    if extra == {"[time]": -1}:
         fix = f"write the threshold as an amount, since {da.name!r} holds amounts"
     else:
         fix = f"run unit-convert to put {da.name!r} in {units!r} first"

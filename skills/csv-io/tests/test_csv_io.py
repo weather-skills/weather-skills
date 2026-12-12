@@ -460,6 +460,36 @@ def test_export_column_order(tmp_path, csv_io):
         assert exc.value.code == 2
 
 
+def test_export_header_names(tmp_path, csv_io):
+    ds = make_point_obs(n_time=1, n_points=2)
+    src = write_zarr(ds, tmp_path / "in.zarr")
+    out = tmp_path / "out.csv"
+
+    run_skill(
+        csv_io,
+        *("-i", str(src), "-o", str(out)),
+        *("--header", "time=date", "--header", "precip=rainfall (mm/day)"),
+        *("--columns", "date,point_id,precip"),
+    )
+    assert pd.read_csv(out).columns.tolist() == [
+        "date",
+        "point_id",
+        "rainfall (mm/day)",
+        "latitude",
+        "longitude",
+    ]
+    csv = _write(tmp_path, "lat,lon,rain [mm]\n1,10,1\n")
+    for args in (
+        ["-i", str(src), "-o", str(out), "--header", "rain=rainfall"],
+        ["-i", str(src), "-o", str(out), "--header", "precip="],
+        ["-i", str(src), "-o", str(out), "--header", "precip=Time"],
+        ["--csv", str(csv), "-o", str(tmp_path / "b.zarr"), "--header", "rain=r"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            run_skill(csv_io, *args)
+        assert exc.value.code == 2, args
+
+
 def test_export_takes_no_options(tmp_path, csv_io):
     src = write_zarr(make_gridded(), tmp_path / "in.zarr")
     csv = _write(tmp_path, "lat,lon,rain\n1,10,1\n")
