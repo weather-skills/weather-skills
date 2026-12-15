@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = [
 #   "numpy",
-#   "weather-skills-core>=0.4.2",
+#   "weather-skills-core @ git+https://github.com/weather-skills/weather-skills-core@flat-history",
 #   "xarray",
 # ]
 # ///
