@@ -1320,3 +1320,66 @@ def test_text_code_leaves_a_name_column_alone(tmp_path, csv_io):
     res = _open(out)
     assert list(res["name"].values) == ["M"]
     np.testing.assert_allclose(res["rain"].values, [[np.nan, 2.0]])
+
+
+GMET = (
+    "Year/Station,Abetifi,Accra\n"
+    "LON,-0.75,-0.17\n"
+    "LAT,6.67,5.6\n"
+    "20260227,1.3,1.2\n"
+    "20260228,5.2,9.9\n"
+    "20260229,0,0\n"
+    "20260301,2.3,2.4\n"
+)
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_unpivot_reads_lat_lon_rows_of_a_station_per_column_sheet(tmp_path, csv_io, suffix):
+    src = _write(tmp_path, GMET)
+    if suffix == ".xlsx":
+        csv = src
+        src = tmp_path / "in.xlsx"
+        pd.read_csv(csv, header=None).to_excel(src, header=False, index=False)
+    out = tmp_path / "out.zarr"
+    run_skill(
+        csv_io, "--csv", str(src), "-o", str(out), "--names", "time,Abetifi,Accra",
+        "--date-format", "%Y%m%d", "--unpivot", "station_id=precip", "--units", "precip=mm",
+        "--na-value", "20260229", "--drop-incomplete",
+    )  # fmt: skip
+    res = _open(out)
+    assert res["precip"].dims == ("station_id", "time")
+    assert float(res["latitude"].sel(station_id="Accra")) == pytest.approx(5.6)
+    assert float(res["longitude"].sel(station_id="Abetifi")) == pytest.approx(-0.75)
+    assert [str(t)[:10] for t in res["time"].values] == ["2026-02-27", "2026-02-28", "2026-03-01"]
+    np.testing.assert_allclose(res["precip"].sel(station_id="Accra").values, [1.2, 9.9, 2.4])
+
+
+def test_a_date_that_does_not_exist_names_the_way_out(tmp_path, csv_io, capsys):
+    src = _write(tmp_path, GMET)
+    _exits_2(
+        csv_io, "--csv", str(src), "-o", str(tmp_path / "out.zarr"),
+        "--names", "time,Abetifi,Accra", "--date-format", "%Y%m%d",
+        "--unpivot", "station_id=precip",
+    )  # fmt: skip
+    assert "--na-value 20260229 --drop-incomplete" in capsys.readouterr().err
+
+
+def test_lat_lon_rows_need_a_named_label_column(tmp_path, csv_io, capsys):
+    src = _write(tmp_path, GMET)
+    _exits_2(
+        csv_io, "--csv", str(src), "-o", str(tmp_path / "out.zarr"),
+        "--date-format", "%Y%m%d", "--unpivot", "station_id=precip",
+    )  # fmt: skip
+    assert "'Year_Station' holds the LAT/LON rows" in capsys.readouterr().err
+
+
+def test_names_notes_when_it_replaces_a_row_of_numbers(tmp_path, csv_io, capsys):
+    src = _write(tmp_path, "DAILY RAIN\nstation,lat,lon,date,rain\nA,1,36,2026-10-01,1\n")
+    _write(tmp_path, "DAILY RAIN\n20261001,1,2\n20261002,3,4\n", name="in2.csv")
+    run_skill(
+        csv_io, "--csv", str(tmp_path / "in2.csv"), "-o", str(tmp_path / "o.zarr"),
+        "--skip-rows", "1", "--names", "time,a,b", "--date-format", "%Y%m%d",
+    )  # fmt: skip
+    assert "pass --skip-rows 0 to keep it" in capsys.readouterr().err
+    run_skill(csv_io, "--csv", str(src), "-o", str(tmp_path / "o2.zarr"), "--skip-rows", "1")
+    assert "--names replaces" not in capsys.readouterr().err

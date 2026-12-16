@@ -518,6 +518,15 @@ def _read(
             raise UsageError("--names has an empty name; give every column one")
         if len(names) != len(header):
             raise UsageError(f"--names has {len(names)} names for {len(header)} columns")
+        # --names replaces the row after --skip-rows; one of only numbers may be a record.
+        cells = [h for h in header if h not in ("", "nan")]
+        if skip_rows and cells and pd.to_numeric(pd.Series(cells), errors="coerce").notna().all():
+            print(
+                f"note: --names replaces line {skip_rows + 1} ({', '.join(cells[:4])}, ...), "
+                f"which holds only numbers; if it is a record, not a header, pass "
+                f"--skip-rows {skip_rows - 1} to keep it",
+                file=sys.stderr,
+            )
         opts.update(names=names, header=0)
         header = names
     # Blank header cells (read as "" or "nan") may repeat; named ones may not.
@@ -577,8 +586,10 @@ def _read(
     df = df.dropna(how="all")
     if df.empty:
         raise UsageError(f"{path} has no rows")
-    # --na-value and --replace codes mark measurements, never station ids, times, lat/lon,
-    # levels or members; a numeric code also matches the number however it is written.
+    # --na-value and --replace codes mark measurements, never station ids, lat/lon, levels
+    # or members; a numeric code also matches the number however it is written. A
+    # --na-value code also blanks a time (a date that does not exist, 20260229), so
+    # --drop-incomplete can leave its row out.
     codes = [(code.strip(), np.nan, True) for code in na_value or []]
     for spec in replace or []:
         code, sep, number = spec.partition("=")
@@ -595,6 +606,12 @@ def _read(
             as_number = None
         for col in df.columns:
             role = COLUMN_ROLES.get(_clean_name(col)[0].lower())
+            if role == "time" and guarded:
+                hit = df[col].astype(object) == code
+                if as_number is not None:
+                    hit |= pd.to_numeric(df[col], errors="coerce") == as_number
+                df[col] = df[col].astype(object).mask(hit)
+                continue
             if col in id_cols or role is not None or SITE_COLUMN.search(_clean_name(col)[0]):
                 continue
             hit = df[col].astype(object) == code
@@ -671,6 +688,27 @@ def _read(
             raise UsageError(f"--unpivot NAME and VALUE must differ; got {unpivot!r}")
         # Stacked headers as written in the file (2026-10-15, not 2026_10_15).
         raw = {renames[c]: c for c in renames}
+        # Stations as columns: rows labelled LAT and LON hold each column's location.
+        marks = df.apply(lambda s: s.astype(str).str.strip().str.lower().map(COLUMN_ROLES))
+        marks = marks.where(marks.isin(["latitude", "longitude"]))
+        coord_rows = {}
+        if marks.notna().any().any():
+            label_col = marks.notna().any().idxmax()
+            for role in ("latitude", "longitude"):
+                rows = marks.index[marks[label_col] == role]
+                if len(rows) != 1:
+                    raise UsageError(
+                        f"--unpivot: column {label_col!r} needs one {role} row "
+                        f"(LAT/LON), found {len(rows)}"
+                    )
+                coord_rows[role] = rows[0]
+            if COLUMN_ROLES.get(label_col.lower()) != "time" and label_col not in (index or []):
+                raise UsageError(
+                    f"--unpivot: column {label_col!r} holds the LAT/LON rows; name the "
+                    "column of dates time with --names (or pass --index for other labels)"
+                )
+            coords = df.loc[list(coord_rows.values())].drop(columns=label_col)
+            df = df.drop(index=coords.index)
         keep = []
         for c in df.columns:
             header = raw[c]
@@ -704,6 +742,14 @@ def _read(
             file=sys.stderr,
         )
         df = df.melt(id_vars=keep, value_vars=stacked, var_name=label, value_name=value)
+        for role, row in coord_rows.items():
+            located = pd.to_numeric(coords.loc[row, stacked], errors="coerce")
+            if located.isna().any():
+                raise UsageError(
+                    f"--unpivot: the {role} row has no number under "
+                    f"{', '.join(located.index[located.isna()][:5])}"
+                )
+            df[role] = df[label].map(located)
         df[label] = df[label].map(raw)
         # Numeric headers (steps, levels, members) are numbers, not text; Excel date
         # headers stay dates.
@@ -791,6 +837,15 @@ def _read(
             df["time"], format=date_format or "ISO8601", errors="coerce", utc=True
         )
         bad = df.loc[times.isna() & given, "time"]
+        shape = df["time"].astype(str).str.replace(r"\d", "9", regex=True)
+        if len(bad) and set(shape[bad.index]) <= set(shape[times.notna()]):
+            # Written like the dates that read, but no such day: 20260229 beside 20260228.
+            codes = " ".join(f"--na-value {v}" for v in bad.astype(str).unique()[:5])
+            raise UsageError(
+                f"time values {', '.join(map(repr, bad.astype(str).unique()[:5]))} are written "
+                "like the other dates but are no day of the calendar; leave their rows out "
+                f"with {codes} --drop-incomplete"
+            )
         if len(bad):
             expected = f"in --date-format {date_format}" if date_format else "YYYY-MM-DD"
             hint = (
