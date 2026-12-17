@@ -56,6 +56,23 @@ def test_concat_along_time(tmp_path, concat):
     assert times[-1] == np.datetime64("2026-01-04")
 
 
+def test_concat_drops_attrs_that_differ_between_inputs(tmp_path, concat):
+    a = make_gridded(n_time=2, start="2026-01-01")
+    b = make_gridded(n_time=2, start="2026-01-03")
+    a.attrs.update(name="final", weather_skills_source="final", license="CC-BY")
+    b.attrs.update(name="preliminary", weather_skills_source="preliminary", license="CC-BY")
+    d1 = write_zarr(a, tmp_path / "d1.zarr")
+    d2 = write_zarr(b, tmp_path / "d2.zarr")
+    out = tmp_path / "out.zarr"
+
+    run_skill(concat, "-i", str(d1), "-i", str(d2), "-o", str(out), "--dim", "time")
+
+    attrs = xr.open_zarr(out, consolidated=True).attrs
+    assert "name" not in attrs
+    assert "weather_skills_source" not in attrs
+    assert attrs["license"] == "CC-BY"
+
+
 def test_concat_rejects_single_input(tmp_path, concat):
     src = write_zarr(make_gridded(), tmp_path / "only.zarr")
     with pytest.raises(SystemExit) as exc:
