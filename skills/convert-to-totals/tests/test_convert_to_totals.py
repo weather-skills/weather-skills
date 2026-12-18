@@ -618,6 +618,7 @@ def test_cumulative_running_total_stops_at_a_gap(tmp_path, convert_to_totals):
     assert np.isnan(result["precip"].values[1:, 0, 1]).all()
     assert result["precip"].attrs["units"] == "mm"
     assert result["precip"].attrs["long_name"] == "Running total precipitation along time"
+    assert AGGREGATION_PERIOD_ATTR not in result["precip"].attrs
 
 
 def test_cumulative_weekly_totals_along_leads(tmp_path, convert_to_totals):
@@ -658,3 +659,23 @@ def test_cumulative_refuses_gaps_and_dropped_intervals(tmp_path, convert_to_tota
             convert_to_totals, "-i", str(src), "-o", str(tmp_path / "o2.zarr"), "--cumulative"
         )
     assert "below --min-coverage" in capsys.readouterr().err
+
+
+def test_cumulative_marks_every_total_after_an_estimate(tmp_path, convert_to_totals):
+    ds = make_gridded(n_time=4, lats=(1.0,), lons=(10.0,), fill=1.0)
+    ds["precip"].attrs[AGGREGATION_PERIOD_ATTR] = "1 day"
+    ds = ds.assign_coords({AGGREGATION_COVERAGE_COORD: ("time", [1.0, 0.5, 1.0, 0.75])})
+    out = tmp_path / "out.zarr"
+    run_skill(
+        convert_to_totals,
+        "-i",
+        str(write_zarr(ds, tmp_path / "in.zarr")),
+        "-o",
+        str(out),
+        "--cumulative",
+        "--min-coverage",
+        "0.5",
+    )
+    result = xr.open_zarr(out)
+    np.testing.assert_allclose(result["precip"].values.ravel(), [1, 2, 3, 4])
+    np.testing.assert_allclose(result[AGGREGATION_COVERAGE_COORD].values, [1.0, 0.5, 0.5, 0.5])

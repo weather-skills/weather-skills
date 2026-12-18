@@ -28,7 +28,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.
 - `--cumulative` — write the running total from the first interval through each one, instead of each interval's own total. A missing value makes that total and every later one along the axis NaN. Gaps between intervals, or intervals below `--min-coverage`, exit non-zero rather than being skipped: end the input before them.
 
 ### Output
-- Each converted variable is rate × interval length, in `mm`, with the precipitation-amount `standard_name`, `long_name` `Total precipitation`, and `cell_methods` `{dim}: sum`. Product rate attrs (`comment`, `short_name`, `step_type`) are dropped. `aggregation_period` is kept. With `--cumulative`, `long_name` is `Running total precipitation along {dim}`.
+- Each converted variable is rate × interval length, in `mm`, with the precipitation-amount `standard_name`, `long_name` `Total precipitation`, and `cell_methods` `{dim}: sum`. Product rate attrs (`comment`, `short_name`, `step_type`) are dropped. `aggregation_period` is kept. With `--cumulative`, `long_name` is `Running total precipitation along {dim}` and `aggregation_period` is removed, since each running total spans many intervals.
 - Fixed periods (`1 day`, `7 day`, `1 dekad`) use one length for every label; calendar periods (`1 month`, `1 year`) use each label's real length (January 31 days, February 28 or 29).
 - Mass-flux rates (`kg m-2 s-1`) convert through water density (1 kg m-2 = 1 mm).
 - Other variables pass through unchanged. Dropped intervals are listed on stderr. `aggregation_coverage` is removed when every remaining interval is complete.
@@ -37,7 +37,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.
 - Input must be a precipitation **mean** rate with `aggregation_period` on the variable (written by aggregate-temporal or regularize-time). Missing `aggregation_period`, a `max`/`min` (`cell_methods` maximum/minimum), or an amount (`mm` units or `cell_methods` sum) exits non-zero.
 - Intervals must not overlap: each label's interval must end at or before the next label. Back-to-back windows pass; a rolling series is refused, so keep a non-overlapping subset of times first. A single interval always passes, so week 1 picked from many inits converts one total per init.
 - Totals keep `comment: overlapping samples` in `cell_methods`.
-- A `--min-coverage` below 1.0 multiplies an incomplete interval's mean by the full period, filling missing samples with that mean; the skill warns and keeps `aggregation_coverage` to mark those estimates.
+- A `--min-coverage` below 1.0 multiplies an incomplete interval's mean by the full period, filling missing samples with that mean; the skill warns and keeps `aggregation_coverage` to mark those estimates. With `--cumulative`, each running total's `aggregation_coverage` is the lowest coverage up to it, since every later total includes that estimate.
 - When no interval meets `--min-coverage`, it exits non-zero; usually the data end before the last period does, so end the input on the last available day. If the input already ends on complete days, the source is missing samples inside the period: rerun with `--min-coverage` just below the reported coverage, and say in the answer that the total is an estimate and what share was filled.
 
 ### Example

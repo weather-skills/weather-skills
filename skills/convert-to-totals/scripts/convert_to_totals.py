@@ -234,6 +234,8 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, cumulative, **kwargs
         attrs["cell_methods"] = format_cell_methods(_sum_cell_methods_dim(da, dim), "sum")
         if cumulative:
             attrs["long_name"] = f"Running total precipitation along {dim}"
+            # Each running total spans many intervals, not one aggregation_period.
+            attrs.pop(AGGREGATION_PERIOD_ATTR, None)
         if OVERLAPPING_SAMPLES in cell_methods:
             attrs["cell_methods"] += f" (comment: {OVERLAPPING_SAMPLES})"
         # Keep aggregation_period so plotters can crop the nested precip palette.
@@ -253,6 +255,12 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, cumulative, **kwargs
                 "share when reporting them.",
                 file=sys.stderr,
             )
+            if cumulative:
+                # A running total is an estimate from its first incomplete interval on.
+                cov = out[AGGREGATION_COVERAGE_COORD]
+                out = out.assign_coords(
+                    {AGGREGATION_COVERAGE_COORD: cov.copy(data=np.minimum.accumulate(cov.values))}
+                )
     return out
 
 
