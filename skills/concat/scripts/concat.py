@@ -208,8 +208,17 @@ def concat(ds, dim, coords, **kwargs):
     # mismatch with NaN instead, which looks like missing data.
     # coords="different": a single-value label that differs between inputs becomes a
     # label along dim.
+    # combine_attrs="drop_conflicts": an attr that differs between inputs (a source
+    # product's name) describes only part of the output, so it is dropped.
     try:
-        out = xr.concat(dss, dim=dim, join="exact", coords="different", compat="equals")
+        out = xr.concat(
+            dss,
+            dim=dim,
+            join="exact",
+            coords="different",
+            compat="equals",
+            combine_attrs="drop_conflicts",
+        )
     except pint.DimensionalityError as exc:
         raise UsageError(f"inputs carry incompatible units: {exc}") from None
     except xr.AlignmentError as exc:
