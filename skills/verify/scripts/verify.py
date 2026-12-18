@@ -223,8 +223,6 @@ _STATISTICS = {
     "brier": _brier,
     "crps": partial(_crps, fair=False),
     "crps_fair": partial(_crps, fair=True),
-    # The fair CRPS of the climatology ensemble (--clim with members) against the same obs.
-    "crps_clim": lambda p: _crps({**p, "fc": p["clim"].rename(clim_member="number")}, fair=True),
     "ensemble_variance": _ensemble_variance,
     "rps": partial(_rps, clim=False),
     "rps_clim": partial(_rps, clim=True),
@@ -313,10 +311,6 @@ def _spread(g):
 
 def _rpss(g):
     return 1 - g["rps"] / g["rps_clim"]
-
-
-def _crpss(g):
-    return 1 - g["crps_fair"] / g["crps_clim"]
 
 
 def _reliability(g):
@@ -466,13 +460,11 @@ _METRICS = {
         {"rpss": "Ranked probability skill score (reference: equal category odds)"},
         **_EDGES,
     ),
-    "crpss": Metric(
-        ("crps_fair", "crps_clim"),
-        _crpss,
-        {"crpss": "Fair CRPS skill score (reference: the --clim ensemble)"},
-        needs={"--clim", "ensemble"},
-    ),
 }
+
+
+# Scores where lower is better, so a skill score 1 - score / reference score makes sense.
+_SKILL = ("mae", "mse", "rmse", "crps", "crps_fair", "brier", "rps")
 
 
 def _at_valid_times(da, fc, role):
@@ -539,8 +531,20 @@ def _to_units(da, units, role):
     "--metric",
     action="append",
     choices=list(_METRICS),
-    required=True,
     help="Metric (repeatable); all go into one output Zarr.",
+)
+@weather_skill.argument(
+    "--reference",
+    type=Dataset("any"),
+    help="Reference forecast for --skill (climatology ensemble, climatological mean, another "
+    "model), scored like --forecast against the same obs.",
+)
+@weather_skill.argument(
+    "--skill",
+    action="append",
+    choices=list(_SKILL),
+    help="Skill score of this metric against --reference (repeatable): 1 - score / reference "
+    "score, written as METRIC_skill.",
 )
 @weather_skill.argument("--variable", "-v")
 @weather_skill.argument(
@@ -561,11 +565,7 @@ def _to_units(da, units, role):
     action="store_true",
     help="The forecast is already the event probability (0-1, no members).",
 )
-@weather_skill.argument(
-    "--clim",
-    type=Dataset("any"),
-    help="Climatology on obs dates: the mean for acc, an ensemble (number dim) for crpss.",
-)
+@weather_skill.argument("--clim", type=Dataset("any"), help="Climatology on obs dates, for acc.")
 @weather_skill.argument(
     "--bins",
     type=float,
@@ -635,10 +635,19 @@ def verify(
     lat_weighted,
     margin=None,
     neighborhood=None,
+    reference=None,
+    skill=None,
     **kwargs,
 ):
     """Verify a forecast against obs: per-sample statistics, pooled over groups, into metrics."""
-    metrics = list(dict.fromkeys(metric))
+    metrics = list(dict.fromkeys(metric or ()))
+    skills = list(dict.fromkeys(skill or ()))
+    if not metrics and not skills:
+        raise UsageError("name at least one --metric or --skill.")
+    if (reference is None) != (not skills):
+        raise UsageError("--skill and --reference go together.")
+    # Metrics computed for the forecast: those named, and those a skill score needs.
+    scored = list(dict.fromkeys(metrics + skills))
     flags = {
         "--forecast": forecast,
         "--obs": obs,
@@ -653,12 +662,13 @@ def verify(
         "--filter-any": filter_any,
         "--margin": margin,
         "--neighborhood": neighborhood,
+        "--reference": reference,
     }
     given = {flag for flag, value in flags.items() if value is not None}
     if forecast is None or obs is None:
         raise UsageError("verify needs --forecast and --obs.")
     # Every statistic the metrics need, each once.
-    statistics = list(dict.fromkeys(c for m in metrics for c in _METRICS[m].statistics))
+    statistics = list(dict.fromkeys(c for m in scored for c in _METRICS[m].statistics))
 
     fc_name = variable or auto_variable(forecast)
     obs_name = variable or auto_variable(obs)
@@ -683,6 +693,8 @@ def verify(
             "be dates (a forecast may give leads from its init), or both durations; name the "
             "date variable of each with -v."
         )
+    if dates and reference is not None:
+        raise UsageError("--skill scores values, not dates; drop --skill and --reference.")
     if dates:
         epoch = np.datetime64("1970-01-01", "ns") if kinds == "MM" else np.timedelta64(0, "ns")
         fc, truth = (
@@ -704,15 +716,15 @@ def verify(
 
     # Each metric's inputs: every one it needs is given, and every input given is used.
     have = given | ({"ensemble"} if fc.sizes.get("number", 0) >= 2 else set())
-    for m in metrics:
+    for m in scored:
         for need in sorted(_METRICS[m].needs - have):
             what = "an ensemble forecast with at least 2 members" if need == "ensemble" else need
             raise UsageError(f"--metric {m} needs {what}.")
-    for flag in sorted(given - {"--forecast", "--obs", "--filter", "--filter-any"}):
+    for flag in sorted(given - {"--forecast", "--obs", "--filter", "--filter-any", "--reference"}):
         if flag == "--member-fraction" and dates:
             continue  # the share of members that need a date
-        if not any(flag in _METRICS[m].needs | _METRICS[m].allows for m in metrics):
-            raise UsageError(f"{flag} is not used by any of: {', '.join(metrics)}.")
+        if not any(flag in _METRICS[m].needs | _METRICS[m].allows for m in scored):
+            raise UsageError(f"{flag} is not used by any of: {', '.join(scored)}.")
     # Checks that depend on the data, not only on which flags are given.
     if (fc_edges is None) != (obs_edges is None):
         raise UsageError("--fc-edges and --obs-edges go together.")
@@ -824,25 +836,23 @@ def verify(
             (n for n in (variable, f"{fc_name}_avg", fc_name, f"{obs_name}_avg") if n in clim),
             auto_variable(clim),
         )
-        c = clim[name]
-        if ("crpss" in metrics) != ("number" in c.dims):
-            raise UsageError(
-                f"--clim {name!r} has dims {list(c.dims)}; crpss needs a climatology ensemble "
-                "(a number dim, from climatology --members) and acc a climatological mean "
-                "(no number dim): verify them in separate runs."
-            )
-        windows = [x.attrs.get(AGGREGATION_PERIOD_ATTR) for x in (c, truth)]
-        if (
-            "number" in c.dims
-            and None not in windows
-            and parse_aggregation_period(windows[0]) != parse_aggregation_period(windows[1])
+        side.append(("clim", clim[name], "--clim"))
+    if reference is not None:
+        name = next((n for n in (variable, fc_name) if n in reference), auto_variable(reference))
+        ref = reference[name]
+        windows = [x.attrs.get(AGGREGATION_PERIOD_ATTR) for x in (ref, truth)]
+        if None not in windows and (
+            parse_aggregation_period(windows[0]) != parse_aggregation_period(windows[1])
         ):
             raise UsageError(
-                f"--clim covers {windows[0]!r} per value but --obs {windows[1]!r}; build the "
-                "climatology ensemble from obs on the same windows."
+                f"--reference covers {windows[0]!r} per value but --obs {windows[1]!r}; put "
+                "both on the same windows first."
             )
-        # Its own member dim: the climatology and the forecast may have different member counts.
-        side.append(("clim", c.rename(number="clim_member") if "number" in c.dims else c, "--clim"))
+        if "rps" in skills and "number" not in ref.dims:
+            raise UsageError("--skill rps needs a --reference ensemble (a number dim).")
+        # Its own member dim: the reference and the forecast may have different member counts.
+        ref = ref.rename(number="ref_member") if "number" in ref.dims else ref
+        side.append(("reference", ref, "--reference"))
     for key, eds, role in (
         ("fc_edges", fc_edges, "--fc-edges"),
         ("obs_edges", obs_edges, "--obs-edges"),
@@ -913,9 +923,8 @@ def verify(
             hit = e if hit is None else hit | e
         elif key.startswith("filter"):
             valid = valid & e
-        elif "clim_member" in e.dims:
-            # Members missing from the climatology (a left-out year) are skipped.
-            valid = valid & (e.notnull().sum("clim_member") >= 2)
+        elif key == "reference":
+            continue  # a sample the reference cannot score drops out with its statistics below
         else:
             valid = valid & (e.notnull().all("category_edge") if "edges" in key else e.notnull())
     if hit is not None:
@@ -959,6 +968,18 @@ def verify(
                 event = event.astype(float).where(value.notnull())
                 paired[key] = event.rolling(window, center=True, min_periods=1).mean()
     fields = {c: _STATISTICS[c](paired) for c in statistics}
+    if reference is not None:
+        # The reference scored like the forecast: its members (missing ones skipped), their
+        # mean, and the share of them at the threshold. Its statistics end in _ref.
+        ref = extras["reference"]
+        ref = ref.rename(ref_member="number") if "ref_member" in ref.dims else ref
+        ref_mean = ref.mean("number") if "number" in ref.dims else ref
+        ref_paired = {**paired, "fc": ref, "mean": ref_mean, "error": ref_mean - truth}
+        if cutoff is not None:
+            event = (ref >= cutoff).astype(float).where(ref.notnull())
+            ref_paired["prob"] = event.mean("number") if "number" in ref.dims else event
+        for c in dict.fromkeys(c for m in skills for c in _METRICS[m].statistics):
+            fields[f"{c}_ref"] = _STATISTICS[c](ref_paired)
 
     # One sample set for every statistic: a NaN in any statistic drops that sample from all,
     # so their group means pool the same samples.
@@ -1029,6 +1050,7 @@ def verify(
         "lat_weighted": bool(lat_weighted),
         "margin_days": margin,
         "neighborhood_cells": neighborhood,
+        "reference": reference is not None,
     }
     unit_of = {"units": units, "units^2": units**2 if units is not None else None, None: None}
     out = xr.Dataset()
@@ -1049,9 +1071,26 @@ def verify(
                 "verify_config": json.dumps(config),
             }
             out[name] = field.pint.quantify("1" if u is None else u)
+    for m in skills:
+        entry = _METRICS[m]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            score = entry.function({c: grouped[c] for c in entry.statistics})
+            ref_score = entry.function({c: grouped[f"{c}_ref"] for c in entry.statistics})
+            field = 1 - score / ref_score
+        field = field.where(np.isfinite(field)).astype("float32")
+        field.attrs = {
+            "long_name": f"{entry.names[m]} skill score (reference: --reference)",
+            "cell_methods": step,
+            "verify_metric": f"{m}_skill",
+            "verify_config": json.dumps(config),
+        }
+        out[f"{m}_skill"] = field.pint.quantify("1")
     out["n_valid"] = grouped["n_valid"].astype("float32")
     out["n_valid"].attrs = {"long_name": "Samples pooled", "units": "1"}
-    out.attrs = {"Conventions": "CF-1.13", "verify_metrics": " ".join(metrics)}
+    out.attrs = {
+        "Conventions": "CF-1.13",
+        "verify_metrics": " ".join(metrics + [f"{m}_skill" for m in skills]),
+    }
     return out
 
 
