@@ -1,6 +1,6 @@
 ---
 name: convert-to-totals
-description: "Convert precipitation mean rates in a time-aggregated weather-skills Zarr into period totals in mm, by multiplying each interval's rate by its stamped aggregation period (calendar months by their real length). Use when you need weekly, monthly, or seasonal rainfall amounts for a map, table, or comparison."
+description: "Convert precipitation mean rates in a time-aggregated weather-skills Zarr into period totals in mm, by multiplying each interval's rate by its stamped aggregation period (calendar months by their real length). Use when you need weekly, monthly, or seasonal rainfall amounts for a map, table, or comparison, or a running rain total through a season or a forecast's leads."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py *)
@@ -16,7 +16,7 @@ Turns precipitation rates (e.g. `mm day-1`) into amounts (`mm`) for each aggrega
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.zarr [-v VAR ...] [--min-coverage 1.0] [--time-dim DIM]
+uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.zarr [-v VAR ...] [--min-coverage 1.0] [--time-dim DIM] [--cumulative]
 ```
 
 ### Arguments
@@ -25,9 +25,10 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.
 - `--variable`, `-v` — precipitation variable to convert; repeat for several. Default: every precipitation-rate variable. Naming a non-precipitation variable exits non-zero.
 - `--min-coverage` — drop intervals whose `aggregation_coverage` (share of samples with data, 0–1) is below this. Default: `1.0`.
 - `--time-dim` — the axis to convert along. Usually not needed: by default it is the time or lead axis `cell_methods` says was averaged (`step` for weeks of lead time, `time` for weeks of dates). If `select` picked one week, each value is a single week and converts on its own. Without such a `cell_methods` entry, it is the only time or lead axis with more than one value. When more than one axis could hold the windows, the skill exits non-zero and `--time-dim` must name one.
+- `--cumulative` — write the running total from the first interval through each one, instead of each interval's own total. A missing value makes that total and every later one along the axis NaN. Gaps between intervals, or intervals below `--min-coverage`, exit non-zero rather than being skipped: end the input before them.
 
 ### Output
-- Each converted variable is rate × interval length, in `mm`, with the precipitation-amount `standard_name`, `long_name` `Total precipitation`, and `cell_methods` `{dim}: sum`. Product rate attrs (`comment`, `short_name`, `step_type`) are dropped. `aggregation_period` is kept.
+- Each converted variable is rate × interval length, in `mm`, with the precipitation-amount `standard_name`, `long_name` `Total precipitation`, and `cell_methods` `{dim}: sum`. Product rate attrs (`comment`, `short_name`, `step_type`) are dropped. `aggregation_period` is kept. With `--cumulative`, `long_name` is `Running total precipitation along {dim}`.
 - Fixed periods (`1 day`, `7 day`, `1 dekad`) use one length for every label; calendar periods (`1 month`, `1 year`) use each label's real length (January 31 days, February 28 or 29).
 - Mass-flux rates (`kg m-2 s-1`) convert through water density (1 kg m-2 = 1 mm).
 - Other variables pass through unchanged. Dropped intervals are listed on stderr. `aggregation_coverage` is removed when every remaining interval is complete.
@@ -44,3 +45,8 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i RATES.zarr -o TOTALS.
 uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i chirps_kenya_weekly.zarr -o chirps_kenya_weekly_mm.zarr
 ```
 Writes weekly CHIRPS rainfall totals in mm over Kenya, dropping any week with missing days.
+
+Running rain total of each member through a forecast's daily leads, from daily mean rates on `step` (`aggregate-temporal --time-dim step --period daily`):
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/convert_to_totals.py -i fc_daily.zarr -o fc_running_mm.zarr --time-dim step --cumulative
+```

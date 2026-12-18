@@ -595,3 +595,66 @@ def test_ambiguous_window_axis_needs_time_dim(tmp_path, convert_to_totals, cell_
     result = xr.open_zarr(out)["precip"]
     np.testing.assert_allclose(result.values, 7.0)
     assert result.attrs["cell_methods"] == "step: sum"
+
+
+def test_cumulative_running_total_stops_at_a_gap(tmp_path, convert_to_totals):
+    ds = make_gridded(n_time=4, lats=(1.0,), lons=(10.0, 11.0))
+    ds["precip"].values[:, 0, 0] = [1.0, 2.0, 3.0, 4.0]
+    ds["precip"].values[:, 0, 1] = [1.0, np.nan, 3.0, 4.0]
+    ds["precip"].attrs[AGGREGATION_PERIOD_ATTR] = "1 day"
+    out = tmp_path / "out.zarr"
+    run_skill(
+        convert_to_totals,
+        "-i",
+        str(write_zarr(ds, tmp_path / "in.zarr")),
+        "-o",
+        str(out),
+        "--cumulative",
+    )
+    result = xr.open_zarr(out)
+    np.testing.assert_array_equal(result["precip"].values[:, 0, 0], [1, 3, 6, 10])
+    # A missing day makes every later running total NaN, never filled.
+    assert result["precip"].values[0, 0, 1] == 1
+    assert np.isnan(result["precip"].values[1:, 0, 1]).all()
+    assert result["precip"].attrs["units"] == "mm"
+    assert result["precip"].attrs["long_name"] == "Running total precipitation along time"
+
+
+def test_cumulative_weekly_totals_along_leads(tmp_path, convert_to_totals):
+    ds = make_gridded(n_time=3, lats=(1.0,), lons=(10.0,), fill=2.0)
+    ds = ds.rename(time="step").assign_coords(
+        step=np.array([0, 7, 14], "timedelta64[D]").astype("timedelta64[ns]")
+    )
+    ds["precip"].attrs[AGGREGATION_PERIOD_ATTR] = "7 day"
+    out = tmp_path / "out.zarr"
+    run_skill(
+        convert_to_totals,
+        "-i",
+        str(write_zarr(ds, tmp_path / "in.zarr")),
+        "-o",
+        str(out),
+        "--cumulative",
+        "--time-dim",
+        "step",
+    )
+    np.testing.assert_allclose(xr.open_zarr(out)["precip"].values.ravel(), [14, 28, 42])
+
+
+def test_cumulative_refuses_gaps_and_dropped_intervals(tmp_path, convert_to_totals, capsys):
+    ds = make_gridded(n_time=4, lats=(1.0,), lons=(10.0,)).isel(time=[0, 1, 3])
+    ds["precip"].attrs[AGGREGATION_PERIOD_ATTR] = "1 day"
+    src = write_zarr(ds, tmp_path / "gap.zarr")
+    with pytest.raises(SystemExit):
+        run_skill(
+            convert_to_totals, "-i", str(src), "-o", str(tmp_path / "o1.zarr"), "--cumulative"
+        )
+    assert "has gaps" in capsys.readouterr().err
+    ds = make_gridded(n_time=3, lats=(1.0,), lons=(10.0,))
+    ds["precip"].attrs[AGGREGATION_PERIOD_ATTR] = "1 day"
+    ds = ds.assign_coords({AGGREGATION_COVERAGE_COORD: ("time", [1.0, 0.5, 1.0])})
+    src = write_zarr(ds, tmp_path / "partial.zarr")
+    with pytest.raises(SystemExit):
+        run_skill(
+            convert_to_totals, "-i", str(src), "-o", str(tmp_path / "o2.zarr"), "--cumulative"
+        )
+    assert "below --min-coverage" in capsys.readouterr().err
