@@ -28,7 +28,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o MEMBERS.zarr 
 - `--window` — odd number of calendar days pooled around each day (default `1`). `--window 5` uses each year's values from two days either side too, wrapping across the year end. Use it for short records or sparse inputs.
 - `--quantiles` — comma-separated quantiles between 0 and 1 (e.g. `0.333,0.667` for tercile boundaries), taken over the same pooled values as the mean.
 - `--pool-members` — treat the ensemble members (`number`) as extra samples, so all members share one climatology and `number` leaves the output. Without it each member gets its own.
-- `--members` — write a climatology ensemble instead of summary statistics: on each output date, one member per input year holding that year's value on the same month and day, and with `--window`, one per pooled day too. Feb 29 takes Feb 28, so every year gives a member. Not with `--quantiles`, `--pool-members` or `--min-fraction`. Observations only: no `step` or `number` dim.
+- `--members` — write a climatology ensemble instead of summary statistics: on each output date, one member per input year holding that year's value on the same month and day, and with `--window`, one per pooled day too. On Feb 29, non-leap years give their Feb 28 value, so every year still has a member. The input must be observations, without a `step` or `number` dim. Cannot be combined with `--quantiles`, `--pool-members` or `--min-fraction`, which only apply to summary statistics.
 - `--min-fraction` — leave a cell NaN in every statistic when fewer than this fraction of its possible values (dates in the window, × members with `--pool-members`) exist (default `0`, keep any cell with a value).
 
 ### Output
