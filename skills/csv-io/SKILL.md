@@ -31,17 +31,17 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv IN.csv -o OUT.zarr [--date-fo
 - `--header` — export: `NAME=TEXT` writes the column with Zarr name `NAME` under the header `TEXT` in place of its default (`--header precip=rainfall` writes `rainfall`, not `precip [mm d-1]`); repeatable. `--columns` takes the Zarr name or the new header. A header given this way carries no units unless `TEXT` holds them. An unknown column, or two columns given one header (case aside), exits 2. Default: the headers above.
 - `--date-format` — read: strftime format of the `time` column (other dates are read as ISO). Default: `YYYY-MM-DD`, with or without ` HH:MM:SS`; day-first dates need `--date-format %d/%m/%Y`. Times with an offset (`Z`, `+03:00`) are read as UTC. Non-standard calendars always use the default.
 - `--timezone` — read: zone of times of day without an offset: `Africa/Nairobi`, `UTC`, `+03:00` or `UTC+3` (abbreviations such as `EAT` exit 2). They are converted to UTC; a zone in the header (`time [Africa/Nairobi]`) does the same. Dates alone are never moved. Default: UTC, with a note when times of day carry no zone.
-- `--na-value` — read: an extra missing-value code (`-99`, `T`), repeatable, matching the number however written (`-99`, `-99.0`); empty cells are always missing, and so are `NA`, `NaN`, `NULL`, `-` in a column of numbers. Codes never touch station ids, times, lat/lon, levels or members (`NA` stays Namibia), and a text code (`M`) only applies in a column of numbers, under units, or headed by a date.
+- `--na-value` — read: an extra missing-value code (`-99`, `T`), repeatable, matching the number however written (`-99`, `-99.0`); empty cells are always missing, and so are `NA`, `NaN`, `NULL`, `-` in a column of numbers. Codes never touch station ids, lat/lon, levels or members (`NA` stays Namibia); in the time column a code blanks the time, so `--na-value 20260229 --drop-incomplete` leaves out the row of a date that does not exist; and a text code (`M`) only applies in a column of numbers, under units, or headed by a date.
 - `--units` — read: `COLUMN=UNITS` for a column whose header has none; repeatable.
 - `--point` — read: `LAT,LON[,ID]` for a single-site file with no station or lat/lon columns, such as `date,rain`. ID defaults to `P0`.
 - `--index` — read: column to use as a dim instead of detecting the layout; repeatable.
 - `--sheet` — read: Excel sheet name. Default: the first visible sheet (named on stderr).
 - `--skip-rows` — read: lines to skip above the header row; blank lines above it are skipped anyway. Default: 0.
-- `--names` — read: comma-separated names replacing the header row; none blank or repeated.
+- `--names` — read: comma-separated names replacing the header row, the first line after `--skip-rows`; none blank or repeated. That line is not read as data: skip only the lines above it (a note on stderr flags a replaced line of only numbers).
 - `--drop-column` — read: column to leave out, by its header as written or cleaned (`2026-10-16` for an Excel date header); repeatable.
 - `--drop-incomplete` — read: leave out rows with no station, time, level or lat/lon (footer and total rows) instead of exiting 2.
 - `--replace` — read: `TEXT=NUMBER` replaces every cell that is exactly `TEXT` (case-sensitive) in every column but station ids, times, lat/lon, levels and members, such as `tr=0` for trace rain; repeatable, so `--replace tr=0 --replace TR=0` covers both spellings. A column whose cells are then all numbers is read as numbers.
-- `--unpivot` — read: `NAME=VALUE` for a wide table: coordinate columns, `--index` columns and text columns with no number in them under a header that is no date or number (a station name) stay; the others stack, headers into `NAME`, cells into `VALUE` (non-numeric ones exit 2). Numeric headers (steps, levels) read as numbers, Excel date headers as dates; headers mixing numbers and text (`Total`), or `NAME`/`VALUE` equal to an existing column, exit 2. The kept and stacked columns are listed on stderr.
+- `--unpivot` — read: `NAME=VALUE` for a wide table: coordinate columns, `--index` columns and text columns with no number in them under a header that is no date or number (a station name) stay; the others stack, headers into `NAME`, cells into `VALUE` (non-numeric ones exit 2). Numeric headers (steps, levels) read as numbers, Excel date headers as dates; headers mixing numbers and text (`Total`), or `NAME`/`VALUE` equal to an existing column, exit 2. Rows labelled `LAT` and `LON` (or `latitude`, `longitude`) in the time or an `--index` column give each stacked column its location, for a sheet with one column per station. The kept and stacked columns are listed on stderr.
 
 ### Output
 - Export: every variable of the Zarr, one row per combination of its dims: the dims, then station `latitude`/`longitude`, then other coords, then variables with units in the header (`precip [mm]`). Excel output has one sheet, `Sheet1`. Dates are `YYYY-MM-DD`, with a time of day (and fractions of a second) only when there is one, in UTC under `time [UTC]`; a non-standard calendar is named in the header (`time [360_day]`) and read back as that calendar. Leads are `step [days]` or `step [hours]`; `valid_time` (time + step) is left out, or written as the init `time` when there is none. Missing dim labels (NaT) exit 2. Missing values are empty cells. Text starting `=`, `+`, `@` or `-` is written with a leading `'` so a spreadsheet does not run it, and read back without it.
@@ -89,4 +89,15 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv oct_rain.xlsx -o oct_rain.zar
   --names lon,lat,station,2026-10-15,2026-10-16,2026-10-17,2026-10-18,2026-10-19,2026-10-20,2026-10-21 \
   --replace tr=0 --unpivot time=precip --units precip=mm
 ```
+
 `--names` gives every column a name and each day its date, and `--unpivot` stacks the days into a `(station_id, time)` Zarr of `precip`, with trace counted as 0 mm. `--na-value` turns a code into missing instead of a number.
+
+A sheet with one column per station, `LON` and `LAT` rows under the header, then one row per day written `20260101`:
+
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv gauges.xlsx -o gauges.zarr \
+  --names time,Abetifi,Accra,Ada --date-format %Y%m%d \
+  --unpivot station_id=precip --units precip=mm
+```
+
+`--names` names the first column `time` (its header was `Year/Station`), and the `LON`/`LAT` rows become each station's longitude and latitude. A date that does not exist (`20260229`) exits 2 and names the `--na-value 20260229 --drop-incomplete` that leaves its row out.
