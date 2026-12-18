@@ -20,6 +20,10 @@ few of its possible values exist.
 
 The result is repeated onto every date from --start-time to --end-time, in the same
 layout as clim-fetch.
+
+--members writes the values themselves instead, as a climatology ensemble: on each date,
+one member per input year (and per day of --window) holding that year's value on the same
+month and day. --leave-out-year leaves out each date's own year.
 """
 
 import sys
@@ -75,8 +79,28 @@ def _slot_1904(times) -> np.ndarray:
     default=0.0,
     help="Leave a cell NaN when fewer than this fraction of its possible values exist (default: 0).",
 )
+@weather_skill.argument(
+    "--members",
+    action="store_true",
+    help="Write a climatology ensemble: each year's value on the same day is one member (number).",
+)
+@weather_skill.argument(
+    "--leave-out-year",
+    action="store_true",
+    help="With --members: leave out the member from each date's own year (NaN).",
+)
 def climatology(
-    ds, start_time, end_time, variable, window, quantiles, pool_members, min_fraction, **kwargs
+    ds,
+    start_time,
+    end_time,
+    variable,
+    window,
+    quantiles,
+    pool_members,
+    min_fraction,
+    members,
+    leave_out_year,
+    **kwargs,
 ):
     """Compute a daily climatology from a multi-year daily Zarr, laid onto a date range."""
     if window < 1 or window % 2 == 0:
@@ -101,6 +125,13 @@ def climatology(
             "rest on few values; consider --window.",
             file=sys.stderr,
         )
+    if leave_out_year and not members:
+        raise UsageError("--leave-out-year goes with --members.")
+    if members and (qs or pool_members or min_fraction):
+        raise UsageError(
+            "--members writes the values themselves; drop --quantiles, --pool-members and "
+            "--min-fraction (summary statistics), or run without --members for them."
+        )
     years = sorted(set(times.year))
     if len(years) < 2:
         raise UsageError(f"input spans only {years}; a climatology needs at least two years")
@@ -113,16 +144,25 @@ def climatology(
             raise UsageError(f"--pool-members: {name!r} has no ensemble member dim 'number'")
         # On a forecast archive the period describes the lead window in step
         # (e.g. weekly totals), not the spacing of the init dates in time.
+        if members and ("step" in ds[name].dims or "number" in ds[name].dims):
+            raise UsageError(
+                f"--members takes observations; {name!r} has dims {list(ds[name].dims)}."
+            )
+        # Longer windows on every day (rolling 7-day totals) are accepted: each date still
+        # has its own value. Windows spaced further apart leave most calendar days empty.
         period = ds[name].attrs.get(AGGREGATION_PERIOD_ATTR)
         if (
             "step" not in ds[name].dims
             and period is not None
             and parse_aggregation_period(period) != parse_aggregation_period("1 day")
+            and spacing.size
+            and spacing.min() > 1
         ):
             raise UsageError(
-                f"{name!r} holds {period} values; a daily climatology needs daily values. "
-                "Roll it up to 1 day with aggregate-temporal, or split it into days with "
-                "regularize-time --period '1 day', first."
+                f"{name!r} holds {period} values {spacing.min():g} days apart; a daily "
+                "climatology needs a value on every day. Roll it up to 1 day with "
+                "aggregate-temporal (or a rolling --window on every day), or split it into "
+                "days with regularize-time --period '1 day', first."
             )
 
     slots = _slot_1904(times)
@@ -132,6 +172,37 @@ def climatology(
 
     ds = dequantify_dataset(ds[names])
     out = xr.Dataset()
+    if members:
+        # Each year's date on the target's month and day; Feb 29 takes Feb 28, so every year
+        # gives a member.
+        day = np.where((target.month == 2) & (target.day == 29), 28, target.day)
+        stack, member_years = [], []
+        for year in years:
+            same_day = pd.to_datetime({"year": year, "month": target.month, "day": day})
+            for shift in range(-half, half + 1):
+                dates = (same_day + pd.Timedelta(days=shift)).to_numpy()
+                stack.append(ds[names].reindex({time_dim: dates}).assign_coords({time_dim: target}))
+                member_years.append(year)
+        out = xr.concat(stack, "number", coords="minimal").transpose(time_dim, "number", ...)
+        out = out.assign_coords(
+            number=np.arange(len(member_years)),
+            clim_year=("number", np.array(member_years, dtype=np.int32)),
+        )
+        if leave_out_year:
+            own = xr.DataArray(target.year.to_numpy(), dims=time_dim) == out["clim_year"]
+            out = out.where(~own)
+        for name in names:
+            out[name].attrs = ds[name].attrs
+        out.attrs.update(
+            Conventions="CF-1.13",
+            climatology_start_time=times[0].strftime("%Y-%m-%d"),
+            climatology_end_time=times[-1].strftime("%Y-%m-%d"),
+            climatology_window_days=window,
+            climatology_left_out_year=int(leave_out_year),
+        )
+        stamp_cf_attrs(out)
+        return stamp_data_interval(out, period="1 day")
+
     for name in names:
         # Samples per date: the members when pooled, otherwise one.
         if pool_members:

@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, fractions skill score, Heidke, BSS, RPSS, spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and event-date verification."
+description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, fractions skill score, Heidke, BSS, CRPSS against a climatology ensemble, RPSS, spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and event-date verification."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py *)
@@ -42,6 +42,7 @@ Each metric needs these inputs:
 | `mae`, `bias`, `mse`, `rmse`, `mape`, `smape`, `pearson`, `fcst`, `obs` | |
 | `crps`, `crps_fair` | ensemble (≥ 2 members for `crps_fair`); without members `crps` is `mae` |
 | `acc` | `--clim` |
+| `crpss` | ensemble, and `--clim` as a climatology ensemble (see CRPS skill) |
 | `pod`, `far`, `pofd`, `csi`, `balanced_error_rate`, `frequency_bias`, `ets` | `--threshold` (optional `--member-fraction`, `--margin`) |
 | `brier`, `bss`, `reliability`, `roc` | `--threshold` (optional `--probability`) |
 | `fss` | `--threshold` and `--neighborhood` (optional `--member-fraction`); gridded inputs |
@@ -61,7 +62,7 @@ Each metric needs these inputs:
 - `--margin DAYS` — contingency on daily data: a forecast event within `DAYS` days of an observed one counts as a hit (see Time margin). Default: the same day only.
 - `--neighborhood N` — for `fss`: odd window width in grid cells; each cell's event fraction is the share of event cells in the N × N window around it. `1` scores the cells alone.
 - `--probability` — the forecast is already the event probability (0–1, no members), e.g. `indicator --probability`. The obs must then be a 0/1 event indicator (`indicator` on the obs) with `--threshold 1`; obs in mm are refused. Default: the share of members ≥ threshold (0 or 1 without members).
-- `--clim CLIM.zarr` — climatology on obs dates (`clim-fetch`, `climatology`), for `acc`.
+- `--clim CLIM.zarr` — climatology on obs dates: its mean (`clim-fetch`, `climatology`) for `acc`, or a climatology ensemble with a `number` dim (`climatology --members`) for `crpss`. One or the other per run.
 - `--bins E1 E2 ...` — category edges for `heidke`; category k holds values from edge k−1 up to edge k. A value on an edge is in the upper category, here, in `rps` and for `--threshold`.
 - `--fc-edges`, `--obs-edges` — for `rps`/`rpss` on an ensemble: category edges with a `quantile` dim (`summarize-dim --method quantile -q 0.333 -q 0.667`), one from the forecast's own climate, one from the obs.
 - `--filter MASK.zarr` — repeatable 0/1 mask (an `indicator` output): only samples where every mask is 1 are scored. A mask on `time` follows the forecast leads like the obs; a mask with no time axis (land, a region) holds for every date and lead. Missing mask values leave the sample out. To apply the same mask outside `verify` (plots, quantiles, climatologies), use `mask --true-in`.
@@ -114,10 +115,26 @@ The metrics are computed from per-sample statistics, pooled by their mean over e
 | ROC | `roc_hits`, `roc_false_alarms` on `probability_threshold` (0.1 … 1.0), with `obs_event` | `roc` | `--threshold` |
 | Ensemble | `crps`, `crps_fair`, `ensemble_variance` (with `mse` for `spread`) | `crps`, `crps_fair`, `spread` | members |
 | Fractions | `fss_error` (Pf − Po)², `fss_reference` Pf² + Po² | `fss` | `--threshold`, `--neighborhood` |
+| CRPS skill | `crps_fair`, `crps_clim` (the fair CRPS of the `--clim` ensemble) | `crpss` | members, `--clim` ensemble |
 | Categories | `n_correct`, `n_fcst_bin`, `n_obs_bin` (the last two on `category`) | `heidke` | `--bins` |
 | Ranked probability | `rps`, `rps_clim` | `rps`, `rpss` | quintile forecast, or members + `--fc-edges` / `--obs-edges` |
 
 The probability, reliability and ROC statistics use the forecast event probability: the share of members ≥ `--threshold`, or the forecast itself with `--probability`.
+
+### CRPS skill
+`crpss` is 1 − (forecast fair CRPS ÷ climatology fair CRPS), each pooled over the same samples first. The climatology ensemble is the obs on the same month and day in other years: run `climatology --members` on an obs record built on the same windows as the obs being scored (add `--leave-out-year` to leave out each date's own year). Its member count may differ from the forecast's. Members it lacks are skipped, and a sample is scored when at least 2 of them have a value.
+
+For weekly totals by lead week:
+1. Put the forecast on weekly lead windows: `aggregate-temporal --time-dim step --period '7 day'`.
+2. Put the obs record on 7-day windows starting every day: `aggregate-temporal --window '7 day' --align left`.
+3. Run `climatology --members --leave-out-year` on that record, over the forecast's valid dates.
+4. Score the rates. The skill score of 7-day mean rates equals that of 7-day totals.
+
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast fc_weekly.zarr --obs chirps_7d_2006_2024.zarr \
+  --clim clim_members.zarr --metric crpss --metric crps_fair --keep step -o crpss_by_week.zarr
+```
+Writes the fair CRPS skill of each lead week against the CHIRPS 2006–2024 ensemble in `clim_members.zarr`.
 
 ### Time margin
 `--margin DAYS` scores daily events with some slack in their timing, by fuzzy detection (Parasuraman et al. 2000): each event is spread over the days within `DAYS` either side. A hit is an observed event day with a forecast event within the margin; a miss, one without; a false alarm, a forecast event day with no observed event within the margin; a correct negative, a day with no forecast event and no observed event within the margin. The forecast is spread along its daily leads, the obs along its own daily record, so a forecast event at the last lead is not a false alarm when the obs has one just past it. `--margin 0` gives the plain counts.

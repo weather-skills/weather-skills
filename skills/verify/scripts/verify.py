@@ -28,6 +28,7 @@ from weather_skills_core.errors import DataError
 from weather_skills_core.units import (
     AGGREGATION_COVERAGE_COORD,
     AGGREGATION_PERIOD_ATTR,
+    parse_aggregation_period,
     ureg,
     variable_units,
 )
@@ -222,6 +223,8 @@ _STATISTICS = {
     "brier": _brier,
     "crps": partial(_crps, fair=False),
     "crps_fair": partial(_crps, fair=True),
+    # The fair CRPS of the climatology ensemble (--clim with members) against the same obs.
+    "crps_clim": lambda p: _crps({**p, "fc": p["clim"].rename(clim_member="number")}, fair=True),
     "ensemble_variance": _ensemble_variance,
     "rps": partial(_rps, clim=False),
     "rps_clim": partial(_rps, clim=True),
@@ -310,6 +313,10 @@ def _spread(g):
 
 def _rpss(g):
     return 1 - g["rps"] / g["rps_clim"]
+
+
+def _crpss(g):
+    return 1 - g["crps_fair"] / g["crps_clim"]
 
 
 def _reliability(g):
@@ -459,6 +466,12 @@ _METRICS = {
         {"rpss": "Ranked probability skill score (reference: equal category odds)"},
         **_EDGES,
     ),
+    "crpss": Metric(
+        ("crps_fair", "crps_clim"),
+        _crpss,
+        {"crpss": "Fair CRPS skill score (reference: the --clim ensemble)"},
+        needs={"--clim", "ensemble"},
+    ),
 }
 
 
@@ -548,7 +561,11 @@ def _to_units(da, units, role):
     action="store_true",
     help="The forecast is already the event probability (0-1, no members).",
 )
-@weather_skill.argument("--clim", type=Dataset("any"), help="Climatology on obs dates, for acc.")
+@weather_skill.argument(
+    "--clim",
+    type=Dataset("any"),
+    help="Climatology on obs dates: the mean for acc, an ensemble (number dim) for crpss.",
+)
 @weather_skill.argument(
     "--bins",
     type=float,
@@ -807,7 +824,25 @@ def verify(
             (n for n in (variable, f"{fc_name}_avg", fc_name, f"{obs_name}_avg") if n in clim),
             auto_variable(clim),
         )
-        side.append(("clim", clim[name], "--clim"))
+        c = clim[name]
+        if ("crpss" in metrics) != ("number" in c.dims):
+            raise UsageError(
+                f"--clim {name!r} has dims {list(c.dims)}; crpss needs a climatology ensemble "
+                "(a number dim, from climatology --members) and acc a climatological mean "
+                "(no number dim): verify them in separate runs."
+            )
+        windows = [x.attrs.get(AGGREGATION_PERIOD_ATTR) for x in (c, truth)]
+        if (
+            "number" in c.dims
+            and None not in windows
+            and parse_aggregation_period(windows[0]) != parse_aggregation_period(windows[1])
+        ):
+            raise UsageError(
+                f"--clim covers {windows[0]!r} per value but --obs {windows[1]!r}; build the "
+                "climatology ensemble from obs on the same windows."
+            )
+        # Its own member dim: the climatology and the forecast may have different member counts.
+        side.append(("clim", c.rename(number="clim_member") if "number" in c.dims else c, "--clim"))
     for key, eds, role in (
         ("fc_edges", fc_edges, "--fc-edges"),
         ("obs_edges", obs_edges, "--obs-edges"),
@@ -878,6 +913,9 @@ def verify(
             hit = e if hit is None else hit | e
         elif key.startswith("filter"):
             valid = valid & e
+        elif "clim_member" in e.dims:
+            # Members missing from the climatology (a left-out year) are skipped.
+            valid = valid & (e.notnull().sum("clim_member") >= 2)
         else:
             valid = valid & (e.notnull().all("category_edge") if "edges" in key else e.notnull())
     if hit is not None:

@@ -518,6 +518,48 @@ def test_rpss_from_edges(tmp_path, verify_fn):
     assert float(ds["rpss"]) == pytest.approx(1 - rps.mean() / clim.mean(), rel=1e-5)
 
 
+def _fair_crps(x, y):
+    """Fair CRPS of the finite members of x (members first) against y, by its definition."""
+    out = []
+    for xs, v in zip(np.moveaxis(x, 0, -1).reshape(-1, x.shape[0]), y.ravel(), strict=True):
+        xs = xs[np.isfinite(xs)]
+        m = xs.size
+        out.append(
+            np.abs(xs - v).mean() - np.abs(xs[:, None] - xs[None, :]).sum() / (2 * m * (m - 1))
+        )
+    return np.array(out)
+
+
+def test_crpss_against_a_climatology_ensemble(tmp_path, verify_fn):
+    rng = np.random.default_rng(9)
+    grid = dict(n_time=20, lats=(1.0,), lons=(10.0,))
+    fc = xr.concat([make_gridded(**grid) for _ in range(6)], dim="number")
+    fc["precip"].values = rng.gamma(1.0, 3.0, fc["precip"].shape)
+    obs = make_gridded(**grid)
+    obs["precip"].values = rng.gamma(1.0, 3.0, obs["precip"].shape)
+    # Four members, not six; one left out (NaN) on every date, as for the scored year.
+    clim = xr.concat([make_gridded(**grid) for _ in range(4)], dim="number")
+    clim["precip"].values = rng.gamma(1.0, 3.0, clim["precip"].shape)
+    clim["precip"].values[np.arange(20) % 4, np.arange(20)] = np.nan
+    pc = write_zarr(clim, tmp_path / "clim.zarr")
+    ds = _score(tmp_path, verify_fn, fc, obs, "crpss", extra=("--clim", str(pc)), keep=())
+    y = obs["precip"].values
+    expected = (
+        1 - _fair_crps(fc["precip"].values, y).mean() / _fair_crps(clim["precip"].values, y).mean()
+    )
+    assert float(ds["crpss"]) == pytest.approx(expected, rel=1e-5)
+    assert int(ds["n_valid"]) == 20
+
+
+def test_crpss_needs_a_climatology_ensemble(tmp_path, verify_fn, capsys):
+    fc = xr.concat([make_gridded(n_time=3) for _ in range(3)], dim="number")
+    pc = write_zarr(make_gridded(n_time=3), tmp_path / "clim.zarr")
+    _expect_exit(
+        _score, tmp_path, verify_fn, fc, make_gridded(n_time=3), "crpss", extra=("--clim", str(pc))
+    )
+    assert "climatology ensemble" in capsys.readouterr().err
+
+
 def test_reliability_and_roc_curves(tmp_path, verify_fn):
     rng = np.random.default_rng(8)
     prob = make_gridded(n_time=40, name="p")
