@@ -21,6 +21,7 @@ from weather_skills_core.units import (
     coverage_values,
     filter_min_coverage,
     format_cell_methods,
+    interval_days,
     looks_like_precip_total,
     looks_like_rate_display_name,
     rate_to_total,
@@ -93,7 +94,12 @@ def _sum_cell_methods_dim(da, dim: str | None) -> str:
     ),
 )
 @weather_skill.argument("--time-dim")
-def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
+@weather_skill.argument(
+    "--cumulative",
+    action="store_true",
+    help="Write the running total from the first interval through each one, not each interval's own.",
+)
+def convert_to_totals(ds, variable, min_coverage, time_dim, cumulative, **kwargs):
     """Convert precipitation rates in a time-aggregated Zarr into period totals in mm."""
     dim = _resolve_dim(ds, time_dim)
     kinds = {
@@ -163,6 +169,12 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
                     f"no {dim} intervals meet --min-coverage {min_coverage} "
                     f"(coverage: {dropped}). {recovery}"
                 )
+            if low.any() and cumulative:
+                raise UsageError(
+                    f"--cumulative: {dim} interval(s) {dropped} are below --min-coverage "
+                    f"{min_coverage}; a running total past them would leave their rain out. "
+                    "End the input before the first of them."
+                )
             if low.any():
                 print(
                     f"Dropped {int(low.sum())} of {cov.size} {dim} interval(s) below "
@@ -194,6 +206,20 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
             assert_nonoverlapping_intervals(ds, dim, period)
         total = rate_to_total(da, period, dim=dim if dim in da.dims else None)
         plain = total.pint.dequantify()
+        if cumulative:
+            if dim not in da.dims or da.sizes[dim] < 2:
+                raise UsageError(
+                    f"--cumulative needs {name!r} on a time or lead axis with more than one "
+                    "interval to add up."
+                )
+            spacing = pd.to_timedelta(np.diff(np.asarray(ds[dim].values))) / pd.Timedelta(days=1)
+            if (np.asarray(spacing) > interval_days(ds[dim], period)[:-1] + 1e-9).any():
+                raise UsageError(
+                    f"--cumulative: {dim} has gaps between its {period} intervals; a running "
+                    "total across them would leave their rain out. Keep back-to-back intervals."
+                )
+            # A missing value makes this and every later running total NaN: never filled.
+            plain = plain.cumsum(dim, skipna=False, keep_attrs=True)
         attrs = {**da.attrs, **plain.attrs}
         attrs["units"] = STANDARD["precip_amount"]["units"]
         attrs["standard_name"] = STANDARD["precip_amount"]["standard_name"]
@@ -206,6 +232,10 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
         if looks_like_rate_display_name(attrs.get("GRIB_name")):
             attrs["GRIB_name"] = PRECIP_AMOUNT_LONG_NAME
         attrs["cell_methods"] = format_cell_methods(_sum_cell_methods_dim(da, dim), "sum")
+        if cumulative:
+            attrs["long_name"] = f"Running total precipitation along {dim}"
+            # Each running total spans many intervals, not one aggregation_period.
+            attrs.pop(AGGREGATION_PERIOD_ATTR, None)
         if OVERLAPPING_SAMPLES in cell_methods:
             attrs["cell_methods"] += f" (comment: {OVERLAPPING_SAMPLES})"
         # Keep aggregation_period so plotters can crop the nested precip palette.
@@ -225,6 +255,12 @@ def convert_to_totals(ds, variable, min_coverage, time_dim, **kwargs):
                 "share when reporting them.",
                 file=sys.stderr,
             )
+            if cumulative:
+                # A running total is an estimate from its first incomplete interval on.
+                cov = out[AGGREGATION_COVERAGE_COORD]
+                out = out.assign_coords(
+                    {AGGREGATION_COVERAGE_COORD: cov.copy(data=np.minimum.accumulate(cov.values))}
+                )
     return out
 
 
