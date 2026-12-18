@@ -337,16 +337,14 @@ def test_members_hold_each_year_on_the_same_day(tmp_path, mod):
     assert out["precip"].attrs["units"] == "mm day-1"
 
 
-def test_members_leave_out_the_dates_own_year_and_pool_the_window(tmp_path, mod):
+def test_members_pool_the_window_on_dates_after_the_base_period(tmp_path, mod):
     out = _run(
-        mod, tmp_path, _record(tmp_path), "--start-time", "2020-06-01", "--end-time", "2020-06-01",
-        "--members", "--leave-out-year", "--window", "3",
+        mod, tmp_path, _record(tmp_path), "--start-time", "2026-06-01", "--end-time", "2026-06-01",
+        "--members", "--window", "3",
     )  # fmt: skip
     values = out["precip"].isel(time=0, latitude=0, longitude=0).values
     assert out["clim_year"].values.tolist() == [2019] * 3 + [2020] * 3 + [2021] * 3
-    np.testing.assert_array_equal(values[:3], 10)
-    assert np.isnan(values[3:6]).all()  # 2020, the date's own year
-    np.testing.assert_array_equal(values[6:], 12)
+    np.testing.assert_array_equal(values, [10] * 3 + [11] * 3 + [12] * 3)
 
 
 def test_members_refuse_summary_flags(tmp_path, mod, capsys):

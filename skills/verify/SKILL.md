@@ -122,19 +122,19 @@ The metrics are computed from per-sample statistics, pooled by their mean over e
 The probability, reliability and ROC statistics use the forecast event probability: the share of members ≥ `--threshold`, or the forecast itself with `--probability`.
 
 ### CRPS skill
-`crpss` is 1 − (forecast fair CRPS ÷ climatology fair CRPS), each pooled over the same samples first. The climatology ensemble is the obs on the same month and day in other years: run `climatology --members` on an obs record built on the same windows as the obs being scored (add `--leave-out-year` to leave out each date's own year). Its member count may differ from the forecast's. Members it lacks are skipped, and a sample is scored when at least 2 of them have a value.
+`crpss` is 1 − (forecast fair CRPS ÷ climatology fair CRPS), each pooled over the same samples first. The climatology ensemble is the obs on the same month and day in other years: run `climatology --members` on an obs record from years before the forecasts, built on the same windows as the obs being scored. A forecaster has only past years, and a base period holding the scored dates would put each observation in its own reference. Its member count may differ from the forecast's. Members it lacks are skipped, and a sample is scored when at least 2 of them have a value.
 
 For weekly totals by lead week:
 1. Put the forecast on weekly lead windows: `aggregate-temporal --time-dim step --period '7 day'`.
 2. Put the obs record on 7-day windows starting every day: `aggregate-temporal --window '7 day' --align left`.
-3. Run `climatology --members --leave-out-year` on that record, over the forecast's valid dates.
+3. Run `climatology --members` on the years of that record before the forecasts (2006–2019 for 2020–2024 forecasts), with `--start-time` and `--end-time` spanning the forecasts' valid dates.
 4. Score the rates. The skill score of 7-day mean rates equals that of 7-day totals.
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast fc_weekly.zarr --obs chirps_7d_2006_2024.zarr \
+uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast fc_weekly.zarr --obs chirps_7d_2020_2024.zarr \
   --clim clim_members.zarr --metric crpss --metric crps_fair --keep step -o crpss_by_week.zarr
 ```
-Writes the fair CRPS skill of each lead week against the CHIRPS 2006–2024 ensemble in `clim_members.zarr`.
+Writes the fair CRPS skill of each lead week of 2020–2024 forecasts against the CHIRPS 2006–2019 ensemble in `clim_members.zarr`.
 
 ### Time margin
 `--margin DAYS` scores daily events with some slack in their timing, by fuzzy detection (Parasuraman et al. 2000): each event is spread over the days within `DAYS` either side. A hit is an observed event day with a forecast event within the margin; a miss, one without; a false alarm, a forecast event day with no observed event within the margin; a correct negative, a day with no forecast event and no observed event within the margin. The forecast is spread along its daily leads, the obs along its own daily record, so a forecast event at the last lead is not a false alarm when the obs has one just past it. `--margin 0` gives the plain counts.

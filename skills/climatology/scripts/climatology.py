@@ -23,7 +23,7 @@ layout as clim-fetch.
 
 --members writes the values themselves instead, as a climatology ensemble: on each date,
 one member per input year (and per day of --window) holding that year's value on the same
-month and day. --leave-out-year leaves out each date's own year.
+month and day.
 """
 
 import sys
@@ -84,11 +84,6 @@ def _slot_1904(times) -> np.ndarray:
     action="store_true",
     help="Write a climatology ensemble: each year's value on the same day is one member (number).",
 )
-@weather_skill.argument(
-    "--leave-out-year",
-    action="store_true",
-    help="With --members: leave out the member from each date's own year (NaN).",
-)
 def climatology(
     ds,
     start_time,
@@ -99,7 +94,6 @@ def climatology(
     pool_members,
     min_fraction,
     members,
-    leave_out_year,
     **kwargs,
 ):
     """Compute a daily climatology from a multi-year daily Zarr, laid onto a date range."""
@@ -125,8 +119,6 @@ def climatology(
             "rest on few values; consider --window.",
             file=sys.stderr,
         )
-    if leave_out_year and not members:
-        raise UsageError("--leave-out-year goes with --members.")
     if members and (qs or pool_members or min_fraction):
         raise UsageError(
             "--members writes the values themselves; drop --quantiles, --pool-members and "
@@ -188,9 +180,6 @@ def climatology(
             number=np.arange(len(member_years)),
             clim_year=("number", np.array(member_years, dtype=np.int32)),
         )
-        if leave_out_year:
-            own = xr.DataArray(target.year.to_numpy(), dims=time_dim) == out["clim_year"]
-            out = out.where(~own)
         for name in names:
             out[name].attrs = ds[name].attrs
         out.attrs.update(
@@ -198,7 +187,6 @@ def climatology(
             climatology_start_time=times[0].strftime("%Y-%m-%d"),
             climatology_end_time=times[-1].strftime("%Y-%m-%d"),
             climatology_window_days=window,
-            climatology_left_out_year=int(leave_out_year),
         )
         stamp_cf_attrs(out)
         return stamp_data_interval(out, period="1 day")

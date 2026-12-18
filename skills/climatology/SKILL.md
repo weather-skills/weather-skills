@@ -17,7 +17,7 @@ Groups a daily record by month and day, averages each calendar day over every ye
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o CLIM.zarr --start-time YYYY-MM-DD --end-time YYYY-MM-DD [-v VAR ...] [--window DAYS] [--quantiles Q,Q,...] [--pool-members] [--min-fraction F]
-uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o MEMBERS.zarr --start-time YYYY-MM-DD --end-time YYYY-MM-DD --members [--leave-out-year] [--window DAYS] [-v VAR ...]
+uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o MEMBERS.zarr --start-time YYYY-MM-DD --end-time YYYY-MM-DD --members [--window DAYS] [-v VAR ...]
 ```
 
 ### Arguments
@@ -29,13 +29,12 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o MEMBERS.zarr 
 - `--quantiles` — comma-separated quantiles between 0 and 1 (e.g. `0.333,0.667` for tercile boundaries), taken over the same pooled values as the mean.
 - `--pool-members` — treat the ensemble members (`number`) as extra samples, so all members share one climatology and `number` leaves the output. Without it each member gets its own.
 - `--members` — write a climatology ensemble instead of summary statistics: on each output date, one member per input year holding that year's value on the same month and day, and with `--window`, one per pooled day too. Feb 29 takes Feb 28, so every year gives a member. Not with `--quantiles`, `--pool-members` or `--min-fraction`. Observations only: no `step` or `number` dim.
-- `--leave-out-year` — with `--members`: the member from each output date's own year is NaN, so a date is never its own reference.
 - `--min-fraction` — leave a cell NaN in every statistic when fewer than this fraction of its possible values (dates in the window, × members with `--pool-members`) exist (default `0`, keep any cell with a value).
 
 ### Output
 - Dims as the input, with `time` holding one row per day of `--start-time`..`--end-time`.
 - For each variable `V`: `V_avg` (mean), `V_std` (sample standard deviation, `ddof=1`), `V_qNN` per quantile (percent, `.` as `p`: `0.05` → `V_q05`, `0.333` → `V_q33p3`, with a `quantile` attr), all in the input units, and the coordinate `V_count` (number of values used, on the same dims; never masked). Same names as clim-fetch, so the output works with `standardize-anomaly` and `difference`.
-- `--members`: each variable `V` under its own name on `(time, number, …)`, in the input units, with the coordinate `clim_year` (each member's year) on `number`. Global attr `climatology_left_out_year` (0 or 1). `verify --clim` reads it for `crpss`.
+- `--members`: each variable `V` under its own name on `(time, number, …)`, in the input units, with the coordinate `clim_year` (each member's year) on `number`. `verify --clim` reads it for `crpss`. As a forecast reference, build it only from years before the forecasts: a base period holding the scored dates puts each observation in its own reference.
 - Global attrs `climatology_start_time` and `climatology_end_time` (first and last input dates), `climatology_window_days`, `climatology_pooled_members` (0 or 1) and `climatology_min_fraction`.
 
 ### Notes
