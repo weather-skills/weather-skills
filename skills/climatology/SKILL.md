@@ -1,6 +1,6 @@
 ---
 name: climatology
-description: "Compute a daily climatology (mean, standard deviation, optional quantiles and sample count for each calendar day across years) from a multi-year daily weather-skills Zarr, optionally pooling neighbouring days or ensemble members, and lay it onto a real calendar date range in the same layout as clim-fetch. Use when a task needs a climatological baseline with a known base period, tercile or quintile boundaries, a model climatology from a hindcast archive, or for a dataset, variable or region that clim-fetch does not mirror. With --members, writes a climatology ensemble instead: each past year's value on the same day is one member, as the reference for a CRPS skill score."
+description: "Compute a daily climatology (mean, standard deviation, optional quantiles and sample count for each calendar day across years) from a multi-year daily weather-skills Zarr, optionally pooling neighbouring days or ensemble members, and lay it onto a real calendar date range in the same layout as clim-fetch. Use when a task needs a climatological baseline with a known base period, tercile or quintile boundaries, a model climatology from a hindcast archive, a probabilistic climatology reference (each past year's value on the same day as one ensemble member), or for a dataset, variable or region that clim-fetch does not mirror."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py *)
@@ -34,7 +34,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o MEMBERS.zarr 
 ### Output
 - Dims as the input, with `time` holding one row per day of `--start-time`..`--end-time`.
 - For each variable `V`: `V_avg` (mean), `V_std` (sample standard deviation, `ddof=1`), `V_qNN` per quantile (percent, `.` as `p`: `0.05` → `V_q05`, `0.333` → `V_q33p3`, with a `quantile` attr), all in the input units, and the coordinate `V_count` (number of values used, on the same dims; never masked). Same names as clim-fetch, so the output works with `standardize-anomaly` and `difference`.
-- `--members`: each variable `V` under its own name on `(time, number, …)`, in the input units, with the coordinate `clim_year` (each member's year) on `number`. `verify --clim` reads it for `crpss`. As a forecast reference, build it only from years before the forecasts: a base period holding the scored dates puts each observation in its own reference.
+- `--members`: each variable `V` under its own name on `(time, number, …)`, in the input units, with the coordinate `clim_year` (each member's year) on `number`. As a forecast reference, build it only from years before the forecasts: a base period holding the scored dates puts each observation in its own reference.
 - Global attrs `climatology_start_time` and `climatology_end_time` (first and last input dates), `climatology_window_days`, `climatology_pooled_members` (0 or 1) and `climatology_min_fraction`.
 
 ### Notes
