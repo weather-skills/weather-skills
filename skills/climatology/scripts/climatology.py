@@ -168,12 +168,16 @@ def climatology(
         # Each year's date on the target's month and day; Feb 29 takes Feb 28, so every year
         # gives a member.
         day = np.where((target.month == 2) & (target.day == 29), 28, target.day)
+        # Coords along time (a window's coverage) belong to each year's own dates, not the
+        # target's: drop them before the years are stacked onto target dates.
+        on_time = [c for c in ds.coords if c != time_dim and time_dim in ds[c].dims]
+        values = ds[names].drop_vars(on_time)
         stack, member_years = [], []
         for year in years:
             same_day = pd.to_datetime({"year": year, "month": target.month, "day": day})
             for shift in range(-half, half + 1):
                 dates = (same_day + pd.Timedelta(days=shift)).to_numpy()
-                stack.append(ds[names].reindex({time_dim: dates}).assign_coords({time_dim: target}))
+                stack.append(values.reindex({time_dim: dates}).assign_coords({time_dim: target}))
                 member_years.append(year)
         out = xr.concat(stack, "number", coords="minimal").transpose(time_dim, "number", ...)
         out = out.assign_coords(

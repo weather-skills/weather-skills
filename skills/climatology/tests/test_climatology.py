@@ -347,6 +347,21 @@ def test_members_pool_the_window_on_dates_after_the_base_period(tmp_path, mod):
     np.testing.assert_array_equal(values, [10] * 3 + [11] * 3 + [12] * 3)
 
 
+def test_members_from_rolling_windows_with_their_coverage(tmp_path, mod):
+    """aggregate-temporal output carries a coverage coord along time, different each year."""
+    ds = xr.open_zarr(_record(tmp_path)).load()
+    coverage = np.linspace(0.5, 1.0, ds.sizes["time"])
+    ds = ds.assign_coords(aggregation_coverage=("time", coverage))
+    ds["precip"].attrs["aggregation_period"] = "7 day"
+    inp = tmp_path / "rolling.zarr"
+    ds.to_zarr(inp, mode="w")
+    out = _run(
+        mod, tmp_path, inp, "--start-time", "2026-06-01", "--end-time", "2026-06-02", "--members"
+    )
+    assert out["clim_year"].values.tolist() == [2019, 2020, 2021]
+    np.testing.assert_array_equal(out["precip"].isel(time=0, latitude=0, longitude=0), [10, 11, 12])
+
+
 def test_members_refuse_summary_flags(tmp_path, mod, capsys):
     with pytest.raises(SystemExit):
         _run(
