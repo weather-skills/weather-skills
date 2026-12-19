@@ -584,6 +584,43 @@ def test_mae_skill_against_a_climatological_mean_on_forecast_leads(tmp_path, ver
     )
 
 
+def test_rps_skill_puts_the_reference_on_obs_edges_and_skips_missing_members(tmp_path, verify_fn):
+    fc, obs, ref = _skill_inputs(4)
+    pr = write_zarr(ref, tmp_path / "ref.zarr")
+    # _edges writes edges.zarr each time: keep the forecast's under its own name.
+    pf = str(write_zarr(xr.open_zarr(_edges(tmp_path, [2.5, 6.0])).load(), tmp_path / "fe.zarr"))
+    po = str(_edges(tmp_path, [1.5, 4.0]))
+    ds = _score(
+        tmp_path, verify_fn, fc, obs,
+        extra=("--skill", "rps", "--reference", str(pr), "--fc-edges", pf, "--obs-edges", po),
+        keep=(),
+    )  # fmt: skip
+    x, r, y = fc["precip"].values, ref["precip"].values, obs["precip"].values
+    obs_cdf = np.stack([y < e for e in (1.5, 4.0)], -1)
+    fc_cdf = np.stack([(x < e).mean(0) for e in (2.5, 6.0)], -1)
+    ref_cdf = np.stack(
+        [np.nanmean(np.where(np.isnan(r), np.nan, r < e), 0) for e in (1.5, 4.0)], -1
+    )
+    expected = (
+        1 - ((fc_cdf - obs_cdf) ** 2).sum(-1).mean() / ((ref_cdf - obs_cdf) ** 2).sum(-1).mean()
+    )
+    assert float(ds["rps_skill"]) == pytest.approx(expected, rel=1e-5)
+
+
+def test_skill_reference_from_a_climatology_summary(tmp_path, verify_fn):
+    fc, obs, ref = _skill_inputs(5)
+    clim = ref.mean("number").rename(precip="precip_anom") * 0 + 1
+    clim["precip_avg"] = ref["precip"].mean("number")
+    pr = write_zarr(clim, tmp_path / "clim.zarr")  # precip_anom sorts first: picked by name
+    ds = _score(
+        tmp_path, verify_fn, fc, obs, extra=("--skill", "mae", "--reference", str(pr)), keep=()
+    )
+    x, c, y = fc["precip"].values.mean(0), clim["precip_avg"].values, obs["precip"].values
+    assert float(ds["mae_skill"]) == pytest.approx(
+        1 - np.abs(x - y).mean() / np.abs(c - y).mean(), rel=1e-5
+    )
+
+
 def test_skill_and_reference_go_together(tmp_path, verify_fn, capsys):
     fc, obs, ref = _skill_inputs(1)
     _expect_exit(_score, tmp_path, verify_fn, fc, obs, extra=("--skill", "crps_fair"), keep=())
@@ -601,6 +638,17 @@ def test_skill_and_reference_go_together(tmp_path, verify_fn, capsys):
         keep=(),
     )
     assert "needs a --reference ensemble" in capsys.readouterr().err
+    pr = write_zarr(ref, tmp_path / "ref.zarr")
+    _expect_exit(
+        _score,
+        tmp_path,
+        verify_fn,
+        fc,
+        obs,
+        extra=("--skill", "brier", "--reference", str(pr)),
+        keep=(),
+    )
+    assert "--skill brier needs --threshold" in capsys.readouterr().err
 
 
 def test_reliability_and_roc_curves(tmp_path, verify_fn):
