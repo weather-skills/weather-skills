@@ -129,7 +129,7 @@ The reference is any dataset scored like the forecast:
 - A climatological mean (`climatology`, `clim-fetch`), persistence, or any single field.
 - Without a `step` axis, it is paired at each forecast's valid dates, like the obs. With init `time` and `step`, it is paired lead by lead with the forecast.
 
-It must cover the same windows as the obs. A sample the reference cannot score is not scored for either. `--skill rps` needs a reference ensemble. `bss` and `rpss` keep their own references (the sample base rate, equal category odds).
+It must cover the same windows as the obs. A sample the reference cannot score is left out of every score in the run, `--metric` ones included. `--skill rps` needs a reference ensemble, put into categories by `--obs-edges`. `bss` and `rpss` keep their own references (the sample base rate, equal category odds).
 
 Build a climatology reference only from years before the forecasts: a base period holding the scored dates puts each observation in its own reference. For weekly CRPS skill by lead week:
 1. Put the forecast on weekly lead windows: `aggregate-temporal --time-dim step --period '7 day'`.

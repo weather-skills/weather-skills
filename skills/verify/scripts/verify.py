@@ -161,7 +161,8 @@ def _rps(p, clim):
         n_cat = p["fc_edges"].sizes["category_edge"] + 1
         cdf = xr.DataArray(np.arange(1, n_cat) / n_cat, dims="category_edge")
     else:
-        cdf = (fc < p["fc_edges"]).mean("number")
+        # Members with no value are skipped, not counted below every edge.
+        cdf = (fc < p["fc_edges"]).where(fc.notnull()).mean("number")
     return ((cdf - obs_cdf) ** 2).sum("category_edge")
 
 
@@ -719,7 +720,8 @@ def verify(
     for m in scored:
         for need in sorted(_METRICS[m].needs - have):
             what = "an ensemble forecast with at least 2 members" if need == "ensemble" else need
-            raise UsageError(f"--metric {m} needs {what}.")
+            flag = "--metric" if m in metrics else "--skill"
+            raise UsageError(f"{flag} {m} needs {what}.")
     for flag in sorted(given - {"--forecast", "--obs", "--filter", "--filter-any", "--reference"}):
         if flag == "--member-fraction" and dates:
             continue  # the share of members that need a date
@@ -838,7 +840,10 @@ def verify(
         )
         side.append(("clim", clim[name], "--clim"))
     if reference is not None:
-        name = next((n for n in (variable, fc_name) if n in reference), auto_variable(reference))
+        name = next(
+            (n for n in (variable, fc_name, f"{fc_name}_avg") if n in reference),
+            auto_variable(reference),
+        )
         ref = reference[name]
         windows = [x.attrs.get(AGGREGATION_PERIOD_ATTR) for x in (ref, truth)]
         if None not in windows and (
@@ -975,6 +980,8 @@ def verify(
         ref = ref.rename(ref_member="number") if "ref_member" in ref.dims else ref
         ref_mean = ref.mean("number") if "number" in ref.dims else ref
         ref_paired = {**paired, "fc": ref, "mean": ref_mean, "error": ref_mean - truth}
+        if "obs_edges" in paired:
+            ref_paired["fc_edges"] = paired["obs_edges"]  # its categories on the obs's climate
         if cutoff is not None:
             event = (ref >= cutoff).astype(float).where(ref.notnull())
             ref_paired["prob"] = event.mean("number") if "number" in ref.dims else event
