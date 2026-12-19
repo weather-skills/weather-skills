@@ -158,9 +158,20 @@ def test_weekly_forecast_inits_keep_member_and_lead_dims(tmp_path, mod, capsys):
     assert "consider --window" not in capsys.readouterr().err  # --window 7 covers weekly inits
 
 
-def test_weekly_means_are_refused(tmp_path, mod, capsys):
+def test_rolling_weekly_means_on_every_day_are_accepted(tmp_path, mod):
+    ds = xr.open_zarr(_record(tmp_path)).load()
+    ds["precip"].attrs["aggregation_period"] = "7 day"
+    ds.to_zarr(tmp_path / "rolling.zarr", mode="w")
+    out = _run(
+        mod, tmp_path, tmp_path / "rolling.zarr", "--start-time", "2026-03-01", "--end-time", "2026-03-01"
+    )  # fmt: skip
+    assert out["precip_avg"].values == pytest.approx(11.0)
+    assert out["precip_avg"].attrs["aggregation_period"] == "7 day"
+
+
+def test_weekly_means_a_week_apart_are_refused(tmp_path, mod, capsys):
     path = _record(tmp_path)
-    ds = xr.open_zarr(path).load()
+    ds = xr.open_zarr(path).load().isel(time=slice(None, None, 7))
     ds["precip"].attrs["aggregation_period"] = "7 day"
     ds.to_zarr(tmp_path / "weekly.zarr", mode="w")
     with pytest.raises(SystemExit):
@@ -173,7 +184,7 @@ def test_weekly_means_are_refused(tmp_path, mod, capsys):
             "--end-time",
             "2026-01-02",
         )
-    assert "needs daily values" in capsys.readouterr().err
+    assert "needs a value on every day" in capsys.readouterr().err
 
 
 def test_single_year_is_refused(tmp_path, mod, capsys):
@@ -307,3 +318,39 @@ def test_pool_members_needs_a_member_dim(tmp_path, mod, capsys):
             "--pool-members",
         )
     assert "no ensemble member dim" in capsys.readouterr().err
+
+
+def test_members_hold_each_year_on_the_same_day(tmp_path, mod):
+    inp = _record(tmp_path)  # 2019-2021, value = year - 2019 + 10
+    out = _run(
+        mod, tmp_path, inp, "--start-time", "2020-02-28", "--end-time", "2020-03-01", "--members"
+    )
+    assert out["precip"].dims[:2] == ("time", "number")
+    assert out["clim_year"].values.tolist() == [2019, 2020, 2021]
+    np.testing.assert_array_equal(
+        out["precip"].isel(latitude=0, longitude=0).values[0], [10, 11, 12]
+    )
+    # Feb 29 takes Feb 28, so every year gives a member.
+    np.testing.assert_array_equal(
+        out["precip"].isel(latitude=0, longitude=0).values[1], [10, 11, 12]
+    )
+    assert out["precip"].attrs["units"] == "mm day-1"
+
+
+def test_members_pool_the_window_on_dates_after_the_base_period(tmp_path, mod):
+    out = _run(
+        mod, tmp_path, _record(tmp_path), "--start-time", "2026-06-01", "--end-time", "2026-06-01",
+        "--members", "--window", "3",
+    )  # fmt: skip
+    values = out["precip"].isel(time=0, latitude=0, longitude=0).values
+    assert out["clim_year"].values.tolist() == [2019] * 3 + [2020] * 3 + [2021] * 3
+    np.testing.assert_array_equal(values, [10] * 3 + [11] * 3 + [12] * 3)
+
+
+def test_members_refuse_summary_flags(tmp_path, mod, capsys):
+    with pytest.raises(SystemExit):
+        _run(
+            mod, tmp_path, _record(tmp_path), "--start-time", "2026-01-01", "--end-time",
+            "2026-01-01", "--members", "--quantiles", "0.5",
+        )  # fmt: skip
+    assert "--members writes the values themselves" in capsys.readouterr().err

@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, fractions skill score, Heidke, BSS, RPSS, spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and event-date verification."
+description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, fractions skill score, Heidke, BSS, RPSS, skill scores against any reference forecast (a climatology ensemble, a climatological mean, another model), spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and event-date verification."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py *)
@@ -16,7 +16,7 @@ Scores a forecast against obs. Name the metrics; every sample is pooled into one
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast FC.zarr --obs OBS.zarr --metric NAME [--metric NAME ...] \
+uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast FC.zarr --obs OBS.zarr [--metric NAME ...] [--skill NAME ... --reference REF.zarr] \
   [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--neighborhood N] [--filter MASK.zarr ...] [--filter-any MASK.zarr ...] [inputs below] -o METRICS.zarr
 ```
 
@@ -51,6 +51,8 @@ Each metric needs these inputs:
 
 ### Arguments
 - `--metric` — repeatable; every metric goes into one output Zarr.
+- `--skill NAME` — repeatable; the skill score of `mae`, `mse`, `rmse`, `crps`, `crps_fair`, `brier` or `rps` against `--reference`, written as `NAME_skill` (see Skill scores). Needs `--reference`; give `--metric` or `--skill` or both.
+- `--reference REF.zarr` — the reference forecast for `--skill`, scored like `--forecast` against the same obs.
 - `--keep` — repeatable; a dim to keep. Every other dim is pooled.
 - `--by` — repeatable; a label coord (from `label-group`) to pool samples by, one value per label.
 - `--lat-weighted` — weigh each grid cell by cos(latitude) when pooling.
@@ -118,6 +120,28 @@ The metrics are computed from per-sample statistics, pooled by their mean over e
 | Ranked probability | `rps`, `rps_clim` | `rps`, `rpss` | quintile forecast, or members + `--fc-edges` / `--obs-edges` |
 
 The probability, reliability and ROC statistics use the forecast event probability: the share of members ≥ `--threshold`, or the forecast itself with `--probability`.
+
+### Skill scores
+`--skill NAME --reference REF.zarr` gives 1 − (forecast score ÷ reference score) for a score where lower is better: 1 is perfect, 0 no better than the reference, below 0 worse. Both scores are pooled over the same samples first, with the same `--keep`, `--by`, `--filter` and `--threshold`. The ratio is of the score as named: `--skill mse` is the MSE skill score, `--skill rmse` is 1 − RMSE ratio.
+
+The reference is any dataset scored like the forecast:
+- A climatology ensemble (`climatology --members`), or another model's ensemble. Its member count may differ from the forecast's. Missing members are skipped, and the Brier probability is the share of the remaining members at the threshold.
+- A climatological mean (`climatology`, `clim-fetch`), persistence, or any single field.
+- Without a `step` axis, it is paired at each forecast's valid dates, like the obs. With init `time` and `step`, it is paired lead by lead with the forecast.
+
+It must cover the same windows as the obs. A sample the reference cannot score is not scored for either. `--skill rps` needs a reference ensemble. `bss` and `rpss` keep their own references (the sample base rate, equal category odds).
+
+Build a climatology reference only from years before the forecasts: a base period holding the scored dates puts each observation in its own reference. For weekly CRPS skill by lead week:
+1. Put the forecast on weekly lead windows: `aggregate-temporal --time-dim step --period '7 day'`.
+2. Put the obs on 7-day windows starting every day: `aggregate-temporal --window '7 day' --align left`.
+3. Run `climatology --members` on the obs windows from years before the forecasts (2006–2019 for 2020–2024 forecasts), with `--start-time` and `--end-time` spanning the forecasts' valid dates.
+4. Score the rates. The skill score of 7-day mean rates equals that of 7-day totals.
+
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast fc_weekly.zarr --obs chirps_7d_2020_2024.zarr \
+  --reference clim_members.zarr --skill crps_fair --skill brier --threshold 3.571 --keep step -o skill_by_week.zarr
+```
+Writes, for each lead week of 2020–2024 forecasts against the CHIRPS 2006–2019 ensemble in `clim_members.zarr`, the fair CRPS skill and the Brier skill for weeks of at least 25 mm (3.571 mm day-1).
 
 ### Time margin
 `--margin DAYS` scores daily events with some slack in their timing, by fuzzy detection (Parasuraman et al. 2000): each event is spread over the days within `DAYS` either side. A hit is an observed event day with a forecast event within the margin; a miss, one without; a false alarm, a forecast event day with no observed event within the margin; a correct negative, a day with no forecast event and no observed event within the margin. The forecast is spread along its daily leads, the obs along its own daily record, so a forecast event at the last lead is not a false alarm when the obs has one just past it. `--margin 0` gives the plain counts.

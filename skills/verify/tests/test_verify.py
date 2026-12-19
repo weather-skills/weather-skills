@@ -518,6 +518,91 @@ def test_rpss_from_edges(tmp_path, verify_fn):
     assert float(ds["rpss"]) == pytest.approx(1 - rps.mean() / clim.mean(), rel=1e-5)
 
 
+def _fair_crps(x, y):
+    """Fair CRPS of the finite members of x (members first) against y, by its definition."""
+    out = []
+    for xs, v in zip(np.moveaxis(x, 0, -1).reshape(-1, x.shape[0]), y.ravel(), strict=True):
+        xs = xs[np.isfinite(xs)]
+        m = xs.size
+        out.append(
+            np.abs(xs - v).mean() - np.abs(xs[:, None] - xs[None, :]).sum() / (2 * m * (m - 1))
+        )
+    return np.array(out)
+
+
+def _skill_inputs(seed):
+    """A 6-member forecast, obs, and a 4-member reference with one member missing per date."""
+    rng = np.random.default_rng(seed)
+    grid = dict(n_time=20, lats=(1.0,), lons=(10.0,))
+    fc = xr.concat([make_gridded(**grid) for _ in range(6)], dim="number")
+    fc["precip"].values = rng.gamma(1.0, 3.0, fc["precip"].shape)
+    obs = make_gridded(**grid)
+    obs["precip"].values = rng.gamma(1.0, 3.0, obs["precip"].shape)
+    ref = xr.concat([make_gridded(**grid) for _ in range(4)], dim="number")
+    ref["precip"].values = rng.gamma(1.0, 3.0, ref["precip"].shape)
+    ref["precip"].values[np.arange(20) % 4, np.arange(20)] = np.nan
+    return fc, obs, ref
+
+
+def test_crps_and_brier_skill_against_a_reference_ensemble(tmp_path, verify_fn):
+    fc, obs, ref = _skill_inputs(9)
+    pr = write_zarr(ref, tmp_path / "ref.zarr")
+    ds = _score(
+        tmp_path, verify_fn, fc, obs, "crps_fair",
+        extra=("--skill", "crps_fair", "--skill", "brier", "--threshold", "3", "--reference", str(pr)),
+        keep=(),
+    )  # fmt: skip
+    x, r, y = fc["precip"].values, ref["precip"].values, obs["precip"].values
+    expected = 1 - _fair_crps(x, y).mean() / _fair_crps(r, y).mean()
+    assert float(ds["crps_fair_skill"]) == pytest.approx(expected, rel=1e-5)
+    assert float(ds["crps_fair"]) == pytest.approx(_fair_crps(x, y).mean(), rel=1e-5)
+    # Brier: the share of members at the threshold, missing reference members skipped.
+    event = (y >= 3).astype(float)
+    bs = (((x >= 3).mean(0) - event) ** 2).mean()
+    bs_ref = ((np.nanmean(np.where(np.isnan(r), np.nan, r >= 3), 0) - event) ** 2).mean()
+    assert float(ds["brier_skill"]) == pytest.approx(1 - bs / bs_ref, rel=1e-5)
+    assert "brier" not in ds  # only what is named is written
+    assert int(ds["n_valid"]) == 20
+
+
+def test_mae_skill_against_a_climatological_mean_on_forecast_leads(tmp_path, verify_fn):
+    rng = np.random.default_rng(3)
+    fc = make_forecast(n_step=3, name="precip")
+    fc["precip"].attrs["units"] = "mm day-1"
+    fc["precip"].values = rng.gamma(1.0, 3.0, fc["precip"].shape)
+    obs, clim = (make_gridded(n_time=10, lats=(1.0, 2.0), lons=(10.0, 11.0)) for _ in range(2))
+    obs["precip"].values = rng.gamma(1.0, 3.0, obs["precip"].shape)
+    clim["precip"].values = rng.gamma(1.0, 3.0, clim["precip"].shape)
+    pr = write_zarr(clim, tmp_path / "clim.zarr")
+    ds = _score(
+        tmp_path, verify_fn, fc, obs, extra=("--skill", "mae", "--reference", str(pr)), keep=()
+    )
+    # Leads 0-2 from a 2026-01-01 init pair with the first three obs and climatology dates.
+    f, o, c = fc["precip"].values, obs["precip"].values[:3], clim["precip"].values[:3]
+    assert float(ds["mae_skill"]) == pytest.approx(
+        1 - np.abs(f - o).mean() / np.abs(c - o).mean(), rel=1e-5
+    )
+
+
+def test_skill_and_reference_go_together(tmp_path, verify_fn, capsys):
+    fc, obs, ref = _skill_inputs(1)
+    _expect_exit(_score, tmp_path, verify_fn, fc, obs, extra=("--skill", "crps_fair"), keep=())
+    assert "--skill and --reference go together" in capsys.readouterr().err
+    pr = write_zarr(ref.mean("number"), tmp_path / "mean.zarr")
+    pe = str(_edges(tmp_path, [1.5, 3.5]))
+    edges = ("--fc-edges", pe, "--obs-edges", pe)
+    _expect_exit(
+        _score,
+        tmp_path,
+        verify_fn,
+        fc,
+        obs,
+        extra=("--skill", "rps", "--reference", str(pr), *edges),
+        keep=(),
+    )
+    assert "needs a --reference ensemble" in capsys.readouterr().err
+
+
 def test_reliability_and_roc_curves(tmp_path, verify_fn):
     rng = np.random.default_rng(8)
     prob = make_gridded(n_time=40, name="p")

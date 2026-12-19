@@ -1,6 +1,6 @@
 ---
 name: climatology
-description: "Compute a daily climatology (mean, standard deviation, optional quantiles and sample count for each calendar day across years) from a multi-year daily weather-skills Zarr, optionally pooling neighbouring days or ensemble members, and lay it onto a real calendar date range in the same layout as clim-fetch. Use when a task needs a climatological baseline with a known base period, tercile or quintile boundaries, a model climatology from a hindcast archive, or for a dataset, variable or region that clim-fetch does not mirror."
+description: "Compute a daily climatology (mean, standard deviation, optional quantiles and sample count for each calendar day across years) from a multi-year daily weather-skills Zarr, optionally pooling neighbouring days or ensemble members, and lay it onto a real calendar date range in the same layout as clim-fetch. Use when a task needs a climatological baseline with a known base period, tercile or quintile boundaries, a model climatology from a hindcast archive, a probabilistic climatology reference (each past year's value on the same day as one ensemble member), or for a dataset, variable or region that clim-fetch does not mirror."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py *)
@@ -17,6 +17,7 @@ Groups a daily record by month and day, averages each calendar day over every ye
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o CLIM.zarr --start-time YYYY-MM-DD --end-time YYYY-MM-DD [-v VAR ...] [--window DAYS] [--quantiles Q,Q,...] [--pool-members] [--min-fraction F]
+uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o MEMBERS.zarr --start-time YYYY-MM-DD --end-time YYYY-MM-DD --members [--window DAYS] [-v VAR ...]
 ```
 
 ### Arguments
@@ -27,15 +28,19 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/climatology.py -i DAILY.zarr -o CLIM.zarr --s
 - `--window` — odd number of calendar days pooled around each day (default `1`). `--window 5` uses each year's values from two days either side too, wrapping across the year end. Use it for short records or sparse inputs.
 - `--quantiles` — comma-separated quantiles between 0 and 1 (e.g. `0.333,0.667` for tercile boundaries), taken over the same pooled values as the mean.
 - `--pool-members` — treat the ensemble members (`number`) as extra samples, so all members share one climatology and `number` leaves the output. Without it each member gets its own.
+- `--members` — write a climatology ensemble instead of summary statistics: on each output date, one member per input year holding that year's value on the same month and day, and with `--window`, one per pooled day too. On Feb 29, every year gives its Feb 28 value, since most years have no Feb 29. The input must be observations, without a `step` or `number` dim. Cannot be combined with `--quantiles`, `--pool-members` or `--min-fraction`, which only apply to summary statistics.
 - `--min-fraction` — leave a cell NaN in every statistic when fewer than this fraction of its possible values (dates in the window, × members with `--pool-members`) exist (default `0`, keep any cell with a value).
 
 ### Output
 - Dims as the input, with `time` holding one row per day of `--start-time`..`--end-time`.
 - For each variable `V`: `V_avg` (mean), `V_std` (sample standard deviation, `ddof=1`), `V_qNN` per quantile (percent, `.` as `p`: `0.05` → `V_q05`, `0.333` → `V_q33p3`, with a `quantile` attr), all in the input units, and the coordinate `V_count` (number of values used, on the same dims; never masked). Same names as clim-fetch, so the output works with `standardize-anomaly` and `difference`.
+- `--members`: each variable `V` under its own name on `(time, number, …)`, in the input units, with the coordinate `clim_year` (each member's year) on `number`. As a forecast reference, build it only from years before the forecasts: a base period holding the scored dates puts each observation in its own reference.
 - Global attrs `climatology_start_time` and `climatology_end_time` (first and last input dates), `climatology_window_days`, `climatology_pooled_members` (0 or 1) and `climatology_min_fraction`.
 
 ### Notes
-- Values must be daily: sub-daily dates, or a variable without a `step` dim whose `aggregation_period` is not `1 day`, are refused. Roll them up to daily with `aggregate-temporal --period daily` (which also works on a forecast's `step`), or split longer values into days with `regularize-time --period '1 day'`, first, and clip or coarsen to the region before fetching many years: the whole input is read into memory (about 1.4 GB per 10,000 grid cells for 30 years of float32 days).
+- One value per day. Sub-daily data: roll up first with `aggregate-temporal --period daily` (also on a forecast's `step`).
+- Windows longer than a day must start on every day, e.g. rolling 7-day windows from `aggregate-temporal --window '7 day'`; each calendar day gets the climatology of the windows starting on it. Back-to-back windows (weekly means a week apart) are refused: split them into days with `regularize-time --period '1 day'`, or roll a window on every day.
+- The whole input is read into memory, about 1.4 GB per 10,000 grid cells for 30 years of float32 days: clip or coarsen to the region first.
 - Missing values are skipped, never filled; `V_count` shows how many values each day rests on. Days with no value anywhere stay NaN and stderr lists them.
 - Feb 29 uses leap years only, so without `--window` it rests on about a quarter of the years. Every year in the output window gets the same values for the same month and day.
 - For a forecast archive, days are grouped by the `time` coordinate (the init date) and each lead in `step` and member in `number` gets its own climatology. Build the archive by fetching each init, rolling `step` to daily, and stacking with `concat --dim time`. Weekly inits leave each calendar day about one value a year, so pass `--window` (e.g. 7 or 15); stderr notes sparse dates.
